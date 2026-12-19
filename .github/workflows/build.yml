@@ -1,0 +1,57 @@
+name: Build SilaTTS APKs
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
+        run: |
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Download Phonon native libs (prebuilt in repo jniLibs if present)
+        run: |
+          if [ ! -f app/src/main/jniLibs/arm64-v8a/libptts_ffi.so ]; then
+            echo "libptts_ffi.so not committed — build it with tools/build-phonon.sh (Rust + NDK) on a self-hosted runner."
+            echo "See docs/AI-REPRODUCE-GUIDE.md §Phonon library."
+          fi
+          ls -lh app/src/main/jniLibs/*/libptts_ffi.so || true
+
+      - name: Build mini + full APKs (per-ABI splits)
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleMiniRelease assembleFullRelease --console=plain
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sila-apks
+          path: app/build/outputs/apk/**/release/*.apk
+          if-no-files-found: error
+
+      - name: Attach to GitHub Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            app/build/outputs/apk/**/release/*.apk
+            dist/*.zip
+            dist/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

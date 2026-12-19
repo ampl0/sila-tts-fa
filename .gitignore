@@ -1,0 +1,13 @@
+.gradle/
+local.properties
+app/build/
+build/
+*.apk
+captures/
+.externalNativeBuild/
+.cxx/
+*.iml
+.idea/
+dist/
+*.zip
+!app/src/main/jniLibs/**/libptts_ffi.so
