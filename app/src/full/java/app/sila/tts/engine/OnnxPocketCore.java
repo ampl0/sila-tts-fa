@@ -24,16 +24,21 @@ import java.util.Random;
  * Runtime Java API, so it is host-testable on a desktop JVM.
  *
  * Graph contract (verified against nativelda int8 exports):
- *  text_conditioner: token_ids int64[1,N]        -> text_embeddings f32[1,N,512]
- *  flow_lm_kv:       sequence f32[1,T,32], text_embeddings f32[1,W,512],
- *                    past_keys/values f32[8,1,P,8,64]
- *                  -> hidden f32[1,1,64], eos f32[1,1,1], present_keys/values
- *  flow_net:         c f32[1,64], x f32[1,32]    -> out f32[1,32] (drifting, 1 step, output as-is)
+ *  text_conditioner: token_ids int64[1,N]        -> text_embeddings f32[1,N,COND]
+ *  flow_lm_kv:       sequence f32[1,T,32], text_embeddings f32[1,W,COND],
+ *                    past_keys/values f32[L,1,P,H,D]
+ *                  -> hidden f32[1,1,HID], eos f32[1,1,1], present_keys/values
+ *  flow_net:         Mini (drifting): c[1,64], x[1,32] -> out (latent as-is)
+ *                    Lite (LSD, steps=1): c[1,1024], s=0, t=1, x=noise -> dir;
+ *                    latent = noise + dir  (pocket-tts lsd_decode, DEFAULT steps=1)
  *  mimi_decoder:     latent f32[1,F,32]          -> audio f32[1,1,F*1920] @24kHz
  *  mimi_encoder:     audio f32[1,1,S]            -> latent f32[1,50,32] (always 50 frames)
  *
- * Constants (tts_constants.bin, f32 LE): bos_emb[32], emb_mean[32], emb_std[32],
- * bos_before_voice[512], speaker_proj_weight[512x32].
+ * Dimensions (COND, HID, L, H, D, flow kind) are read from the graphs/constants of
+ * the pack itself: Mini = 512/64/8x8, drifting; Lite = 1024/1024/6x16, LSD.
+ * Constants file layout (f32 LE): bos_emb[32], emb_mean[32], emb_std[32],
+ * bos_before_voice[COND], speaker_proj_weight[COND x 32]; hence
+ * COND = (numFloats - 96) / 33.
  *
  * Generation is the upstream pocket-tts loop: voice prefill -> snapshot KV ->
  * text prefill -> one latent frame per step until the raw EOS logit exceeds
@@ -42,11 +47,10 @@ import java.util.Random;
  */
 public final class OnnxPocketCore implements AutoCloseable {
 
-    /** Sink for decoded float chunks (1920*K samples). Return value ignored. */
+    /** Sink for decoded float chunks. */
     public interface AudioSink { void onAudio(float[] pcm, int offset, int length); }
 
     private static final int LDIM = 32;
-    private static final int COND_DIM = 512;
     private static final float EOS_THRESHOLD = -2.0f;
     private static final int MIN_FRAMES_BEFORE_EOS = 6;
 
@@ -54,13 +58,17 @@ public final class OnnxPocketCore implements AutoCloseable {
     private final OrtSession.SessionOptions opts;
     private OrtSession textConditioner, flowLmKv, flowNet, mimiDecoder, mimiEncoder;
 
+    private final int condDim;
+    private final int hiddenDim;
+    private final int kvLayers, kvHeads, kvHeadDim;
+    private final boolean lsdFlow;
+
     private final float[] bosEmb = new float[LDIM];
     private final float[] embMean = new float[LDIM];
     private final float[] embStd = new float[LDIM];
-    private final float[] bosBeforeVoice = new float[COND_DIM];
-    private final float[] speakerProj = new float[COND_DIM * LDIM]; // [512,32] row-major
+    private float[] bosBeforeVoice;
+    private float[] speakerProj;
 
-    private float[] voiceEmb; // [T,512] without bos row (precomputed .emb.bin layout)
     private float[] voiceSnapK, voiceSnapV;
     private long[] voiceSnapShape;
 
@@ -68,36 +76,62 @@ public final class OnnxPocketCore implements AutoCloseable {
         opts = new OrtSession.SessionOptions();
         opts.setIntraOpNumThreads(Math.max(1, threads));
         opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
-        loadConstants(new File(packDir, "tts_constants.bin"));
+
+        float[][] loaded = loadConstants(new File(packDir, "tts_constants.bin")); // [bosEmb,embMean,embStd,bosBeforeVoice,speakerProj] partial
+        System.arraycopy(loaded[0], 0, bosEmb, 0, LDIM);
+        System.arraycopy(loaded[1], 0, embMean, 0, LDIM);
+        System.arraycopy(loaded[2], 0, embStd, 0, LDIM);
+        bosBeforeVoice = loaded[3];
+        speakerProj = loaded[4];
+        condDim = bosBeforeVoice.length;
+
         textConditioner = env.createSession(new File(precisionDir, "text_conditioner.onnx").getAbsolutePath(), opts);
         flowLmKv = env.createSession(new File(precisionDir, "flow_lm_kv.onnx").getAbsolutePath(), opts);
         flowNet = env.createSession(new File(precisionDir, "flow_net.onnx").getAbsolutePath(), opts);
         mimiDecoder = env.createSession(new File(precisionDir, "mimi_decoder.onnx").getAbsolutePath(), opts);
         File enc = new File(precisionDir, "mimi_encoder.onnx");
         if (enc.isFile()) mimiEncoder = env.createSession(enc.getAbsolutePath(), opts);
+
+        // KV shape from graph: past_keys [L,1,past,H,D]
+        long[] kvShape = shapeOf(flowLmKv.getInputInfo().get("past_keys"));
+        kvLayers = (int) kvShape[0];
+        kvHeads = (int) kvShape[3];
+        kvHeadDim = (int) kvShape[4];
+        // hidden dim from flow_net input "c" [1,HID]
+        hiddenDim = (int) shapeOf(flowNet.getInputInfo().get("c"))[1];
+        lsdFlow = flowNet.getInputInfo().containsKey("t");
     }
 
-    private void loadConstants(File f) throws IOException {
+    private static long[] shapeOf(ai.onnxruntime.NodeInfo info) throws OrtException {
+        return ((TensorInfo) info.getInfo()).getShape();
+    }
+
+    private static float[][] loadConstants(File f) throws IOException {
         byte[] all = Files.readAllBytes(f.toPath());
-        if (all.length < 2432 + COND_DIM * LDIM * 4) throw new IOException("tts_constants.bin too small: " + all.length);
+        int n = all.length / 4;
+        int cond = (n - 96) / 33;
+        if (cond <= 0 || 96 + 33 * cond != n) throw new IOException("unexpected tts_constants.bin size: " + all.length);
         FloatBuffer fb = ByteBuffer.wrap(all).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer();
-        fb.get(bosEmb); fb.get(embMean); fb.get(embStd); fb.get(bosBeforeVoice); fb.get(speakerProj);
+        float[] bos = new float[LDIM]; fb.get(bos);
+        float[] mean = new float[LDIM]; fb.get(mean);
+        float[] std = new float[LDIM]; fb.get(std);
+        float[] bosVoice = new float[cond]; fb.get(bosVoice);
+        float[] proj = new float[cond * LDIM]; fb.get(proj);
+        return new float[][]{bos, mean, std, bosVoice, proj};
     }
 
+    public int condDim() { return condDim; }
+    public boolean isLsd() { return lsdFlow; }
     public boolean hasEncoder() { return mimiEncoder != null; }
 
-    /** Set the voice from a precomputed embedding ([T,512] rows, no BOS row) and snapshot its KV. */
+    /** Set the voice from a precomputed embedding ([T,COND] rows, no BOS row) and snapshot its KV. */
     public void setVoiceEmb(float[] embFlat) throws OrtException {
-        voiceEmb = embFlat;
-        // voice prefix = [bos_before_voice] ++ emb  -> prefill with empty seq
-        int t = embFlat.length / COND_DIM;
-        float[] prefix = new float[(t + 1) * COND_DIM];
-        System.arraycopy(bosBeforeVoice, 0, prefix, 0, COND_DIM);
-        System.arraycopy(embFlat, 0, prefix, COND_DIM, embFlat.length);
-        long[] prefixShape = {1, t + 1, COND_DIM};
-        float[] emptySeq = new float[0];
-        // layer count from session input shape (dim0 may be dynamic -> assume 8, verified via output)
-        KvOut out = runKv(emptySeq, new long[]{1, 0, LDIM}, prefix, prefixShape, new float[0], new float[0], new long[]{8, 1, 0, 8, 64});
+        int t = embFlat.length / condDim;
+        float[] prefix = new float[(t + 1) * condDim];
+        System.arraycopy(bosBeforeVoice, 0, prefix, 0, condDim);
+        System.arraycopy(embFlat, 0, prefix, condDim, embFlat.length);
+        KvOut out = runKv(new float[0], new long[]{1, 0, LDIM}, prefix, new long[]{1, t + 1, condDim},
+                new float[0], new float[0], new long[]{kvLayers, 1, 0, kvHeads, kvHeadDim});
         voiceSnapK = out.keys; voiceSnapV = out.values; voiceSnapShape = out.shape;
     }
 
@@ -107,7 +141,6 @@ public final class OnnxPocketCore implements AutoCloseable {
 
     private KvOut runKv(float[] seq, long[] seqShape, float[] textEmb, long[] textShape,
                         float[] pastK, float[] pastV, long[] pastShape) throws OrtException {
-        // ORT Java: plain tensors
         try (OnnxTensor seqT = OnnxTensor.createTensor(env, FloatBuffer.wrap(seq), seqShape);
              OnnxTensor embT = OnnxTensor.createTensor(env, FloatBuffer.wrap(textEmb), textShape);
              OnnxTensor pkT = OnnxTensor.createTensor(env, FloatBuffer.wrap(pastK), pastShape);
@@ -123,15 +156,13 @@ public final class OnnxPocketCore implements AutoCloseable {
                 o.eos = floatArray((OnnxTensor) r.get(1));
                 OnnxTensor k = (OnnxTensor) r.get(2);
                 OnnxTensor v = (OnnxTensor) r.get(3);
-                long[] ks = ((TensorInfo) k.getInfo()).getShape();
-                o.shape = ks.clone();
+                o.shape = ((TensorInfo) k.getInfo()).getShape().clone();
                 o.keys = floatArray(k);
                 o.values = floatArray(v);
                 return o;
             }
         }
     }
-
 
     private static float[] floatArray(OnnxTensor t) throws OrtException {
         FloatBuffer fb = t.getFloatBuffer();
@@ -147,11 +178,32 @@ public final class OnnxPocketCore implements AutoCloseable {
         }
     }
 
-    private float[] runFlowNet(float[] c64, float[] x32) throws OrtException {
-        try (OnnxTensor ct = OnnxTensor.createTensor(env, FloatBuffer.wrap(c64), new long[]{1, 64});
-             OnnxTensor xt = OnnxTensor.createTensor(env, FloatBuffer.wrap(x32), new long[]{1, 32});
-             OrtSession.Result r = flowNet.run(Map.of("c", ct, "x", xt))) {
-            return floatArray((OnnxTensor) r.get(0));
+    /** One flow step. Mini: latent = out. Lite (LSD, 1 step): latent = noise + out(c, s=0, t=1, noise). */
+    private float[] runFlowStep(float[] hidden, float[] noise) throws OrtException {
+        try (OnnxTensor ct = OnnxTensor.createTensor(env, FloatBuffer.wrap(hidden), new long[]{1, hiddenDim});
+             OnnxTensor xt = OnnxTensor.createTensor(env, FloatBuffer.wrap(noise), new long[]{1, LDIM})) {
+            Map<String, OnnxTensor> in = new HashMap<>();
+            in.put("c", ct);
+            in.put("x", xt);
+            OnnxTensor st = null, tt = null;
+            if (lsdFlow) {
+                st = OnnxTensor.createTensor(env, FloatBuffer.wrap(new float[]{0f}), new long[]{1, 1});
+                tt = OnnxTensor.createTensor(env, FloatBuffer.wrap(new float[]{1f}), new long[]{1, 1});
+                in.put("s", st);
+                in.put("t", tt);
+            }
+            try {
+                try (OrtSession.Result r = flowNet.run(in)) {
+                    float[] out = floatArray((OnnxTensor) r.get(0));
+                    if (!lsdFlow) return out;
+                    float[] latent = new float[LDIM];
+                    for (int i = 0; i < LDIM; i++) latent[i] = noise[i] + out[i];
+                    return latent;
+                }
+            } finally {
+                if (st != null) st.close();
+                if (tt != null) tt.close();
+            }
         }
     }
 
@@ -163,15 +215,13 @@ public final class OnnxPocketCore implements AutoCloseable {
     }
 
     /**
-     * Generate audio for one tokenized sentence piece in [voiceEmb]'s voice.
+     * Generate audio for one tokenized sentence piece in the current voice.
      * @return number of audio samples emitted.
      */
     public int generate(long[] tokenIds, double temperature, long seed, AudioSink sink) throws OrtException {
         if (voiceSnapK == null) throw new IllegalStateException("voice not set");
         float[] textEmb = runTextConditioner(tokenIds);
-        long[] textShape = {1, tokenIds.length, COND_DIM};
-        // text prefill from voice snapshot (seq empty, discard outputs)
-        KvOut pre = runKv(new float[0], new long[]{1, 0, LDIM}, textEmb, textShape,
+        KvOut pre = runKv(new float[0], new long[]{1, 0, LDIM}, textEmb, new long[]{1, tokenIds.length, condDim},
                 voiceSnapK.clone(), voiceSnapV.clone(), voiceSnapShape.clone());
         float[] pastK = pre.keys, pastV = pre.values;
         long[] pastShape = pre.shape;
@@ -183,21 +233,19 @@ public final class OnnxPocketCore implements AutoCloseable {
         float noiseScale = (float) Math.sqrt(Math.max(0.0, temperature));
         int eosStep = -1;
         for (int step = 0; step < maxGen; step++) {
-            KvOut out = runKv(seq, new long[]{1, 1, LDIM}, new float[0], new long[]{1, 0, COND_DIM},
+            KvOut out = runKv(seq, new long[]{1, 1, LDIM}, new float[0], new long[]{1, 0, condDim},
                     pastK, pastV, pastShape);
             pastK = out.keys; pastV = out.values; pastShape = out.shape;
             float eos = out.eos.length > 0 ? out.eos[0] : -100f;
             if (step >= MIN_FRAMES_BEFORE_EOS && eos > EOS_THRESHOLD && eosStep < 0) eosStep = step;
             if (eosStep >= 0 && step >= eosStep) break; // frames_after_eos = 0 (speak_fa.py)
-            float[] hidden = out.hidden; // [64]
             float[] noise = new float[LDIM];
             if (noiseScale > 0) for (int i = 0; i < LDIM; i++) noise[i] = (float) rnd.nextGaussian() * noiseScale;
-            float[] latent = runFlowNet(hidden, noise);
+            float[] latent = runFlowStep(out.hidden, noise);
             latents.add(latent);
             seq = latent;
         }
         if (latents.isEmpty()) return 0;
-        // denormalize + a single stateless decode
         float[] frames = new float[latents.size() * LDIM];
         for (int t = 0; t < latents.size(); t++) {
             float[] l = latents.get(t);
@@ -212,7 +260,7 @@ public final class OnnxPocketCore implements AutoCloseable {
      * Encode a 24 kHz mono prompt into a precomputed voice embedding.
      * The exported encoder always emits 50 frames (first 4 s window); the prompt
      * is end-on-pause trimmed, then sliced/padded to 96000 samples.
-     * @return [50*512] floats (no BOS row), ready to save as .emb.bin LE float32.
+     * @return [50*COND] floats (no BOS row), ready to save as .emb.bin LE float32.
      */
     public float[] encodePromptToEmb(float[] wav24k) throws OrtException {
         if (mimiEncoder == null) throw new IllegalStateException("mimi_encoder.onnx missing in pack");
@@ -225,13 +273,13 @@ public final class OnnxPocketCore implements AutoCloseable {
             latent = floatArray((OnnxTensor) r.get(0)); // [1,50,32]
         }
         int frames = latent.length / LDIM;
-        float[] emb = new float[frames * COND_DIM];
+        float[] emb = new float[frames * condDim];
         for (int t = 0; t < frames; t++) {
-            for (int o = 0; o < COND_DIM; o++) {
+            for (int o = 0; o < condDim; o++) {
                 double s = 0;
                 int wBase = o * LDIM;
                 for (int i2 = 0; i2 < LDIM; i2++) s += latent[t * LDIM + i2] * speakerProj[wBase + i2];
-                emb[t * COND_DIM + o] = (float) s;
+                emb[t * condDim + o] = (float) s;
             }
         }
         return emb;
