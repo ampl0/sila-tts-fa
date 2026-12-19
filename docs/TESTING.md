@@ -42,7 +42,9 @@ java -cp /tmp/hostcheck/classes TestMain
 
 ## تست APK (استاتیک + بیلد)
 
-- بیلد هر دو flavor با split ‏ABI (arm64-v8a و x86_64) — `assembleMiniRelease assembleFullRelease`
+- بیلد release هر دو flavor با R8 و split ‏ABI — `assembleMiniRelease assembleFullRelease` ✅
+  - mini arm64: ‏9.9MB · mini x86_64: ‏12MB · full arm64: ‏28MB · full x86_64: ‏33MB
+  - داخل هر APK فقط `.so` همان ABI + دارایی‌های وب/واژه (مدل داخل APK نیست)؛ امضا با کلید تست
 - بررسی استاتیک: مجوزها (INTERNET برای سرور/دانلود، RECORD_AUDIO فقط برای ضبط صدا)،
   سرویس `BIND_TTS_SERVICE`، آیکون، RTL
 - تست دستی روی دستگاه/شبیه‌ساز (پس از نصب): پخش زنده، ذخیره WAV (شنیدن فایل)،
