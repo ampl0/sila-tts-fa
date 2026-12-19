@@ -13,8 +13,8 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.0.0"
-        // Phonon ships arm64-v8a + x86_64 only (see android/README of xn-ptts).
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        // Phonon ships arm64-v8a + x86_64 only; the ABI splits below (no universal APK)
+        // already keep 32-bit devices from installing a matching split.
     }
 
     flavorDimensions += "engine"

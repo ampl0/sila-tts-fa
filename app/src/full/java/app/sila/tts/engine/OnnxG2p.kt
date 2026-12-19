@@ -100,7 +100,7 @@ class OnnxG2p(private val dir: File) {
     private fun decode(word: String): String {
         val inputIds = encodeInput(word)
         val encInputs = HashMap<String, OnnxTensor>()
-        val encNames = encoder.inputNames
+        val encNames = encoder.inputInfo.keys
         val idsTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(inputIds), longArrayOf(1, inputIds.size.toLong()))
         encInputs[if ("input_ids" in encNames) "input_ids" else encNames.first()] = idsTensor
         var maskTensor: OnnxTensor? = null
@@ -109,10 +109,10 @@ class OnnxG2p(private val dir: File) {
             encInputs["attention_mask"] = maskTensor
         }
         val encOut = encoder.run(encInputs)
-        val hidden = encOut.get(0).get() as? OnnxTensor
+        val hidden = encOut.get(0) as? OnnxTensor
         idsTensor.close(); maskTensor?.close()
 
-        val decNames = decoder.inputNames
+        val decNames = decoder.inputInfo.keys
         val generated = mutableListOf<Long>()
         var current = longArrayOf(bosId)
         val maxLen = (word.length * 3 + 8).coerceIn(8, 64)
@@ -132,7 +132,7 @@ class OnnxG2p(private val dir: File) {
                 inputs["encoder_attention_mask"] = encMaskTensor
             }
             val result = decoder.run(inputs)
-            val logits = result.get(0).get() as OnnxTensor
+            val logits = result.get(0) as OnnxTensor
             val info = logits.info as ai.onnxruntime.TensorInfo
             val shape = info.shape
             val vocabSize = if (shape.size >= 3) shape[2].toInt() else 0

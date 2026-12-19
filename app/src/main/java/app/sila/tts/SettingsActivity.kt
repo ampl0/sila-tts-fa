@@ -43,7 +43,7 @@ class SettingsActivity : Activity() {
             app.settings.featureSystemTts = on
             try {
                 packageManager.setComponentEnabledSetting(
-                    ComponentName(this, app.sila.tts.service.SilaTtsService::class.java),
+                    ComponentName(packageName, "app.sila.tts.service.SilaTtsService"),
                     if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                     PackageManager.DONT_KILL_APP,
                 )

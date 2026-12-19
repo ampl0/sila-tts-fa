@@ -333,7 +333,7 @@ class MainActivity : Activity() {
                 val ok = app.models.downloadPack(pack) { done, total ->
                     ui {
                         val pct = if (total > 0) (done * 100 / total).toInt() else 0
-                        dlStatus.text = "دانلود ${pack.fileName}: ${Ui.faLong(pct)}٪ (${Ui.faLong(done / 1048576)} MB)"
+                        dlStatus.text = "دانلود ${pack.fileName}: ${Ui.faLong(pct.toLong())}٪ (${Ui.faLong(done / 1048576)} MB)"
                         progress.visibility = View.VISIBLE; progress.progress = pct
                     }
                 }
@@ -470,7 +470,7 @@ class MainActivity : Activity() {
             fun rowBtn(label: String, block: () -> Unit): Button {
                 val b = Ui.button(this@MainActivity, label) { block() }
                 val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                lp.marginEnd = Ui.dp(context, 6)
+                lp.marginEnd = Ui.dp(this@MainActivity, 6)
                 b.layoutParams = lp
                 return b
             }
@@ -503,7 +503,7 @@ class MainActivity : Activity() {
                     .setBufferSizeInBytes(w.samples.size * 4 + 4096)
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .build()
-                at.write(w.samples, 0, w.samples.size)
+                at.write(w.samples, 0, w.samples.size, AudioTrack.WRITE_BLOCKING)
                 at.play()
                 ui { statusText.text = "پخش ${file.name}" }
             } catch (e: Exception) {

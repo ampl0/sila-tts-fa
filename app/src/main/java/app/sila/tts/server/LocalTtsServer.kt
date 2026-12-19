@@ -200,7 +200,7 @@ class LocalTtsServer(private val context: Context) {
     }
 
     private fun speech(req: Request): Triple<Int, String, ByteArray> {
-        val body = JSONObject(req.body.decodeToString(StandardCharsets.UTF_8))
+        val body = JSONObject(String(req.body, StandardCharsets.UTF_8))
         val text = body.optString("input").ifBlank { body.optString("text") }
         if (text.isBlank()) return json(400, JSONObject().put("error", "missing input/text").toString())
         val voice = body.optString("voice").ifBlank { null }
