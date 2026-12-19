@@ -10,6 +10,12 @@ for the fastest path and an **ONNX** engine for voice cloning and Lite.
 > بگیرید (پک‌های جداگانه، با بررسی SHA-256 داخل برنامه) یا از پوشه محلی وارد کنید.
 > وزن‌های Cilla تحت مجوز **CC BY-NC 4.0** (غیرتجاری) هستند؛ کد سیلا MIT است.
 
+
+<p align="center">
+  <img src="docs/screenshots/main.jpg" width="320" alt="صفحه اصلی سیلا — گفتار فارسی روی گوشی">
+</p>
+<p align="center"><sub>صفحه اصلی سیلا (اجرای واقعی روی دستگاه مجازی PenguDroid) — اسکرین‌شات کامل در <code>docs/test-evidence/</code></sub></p>
+
 ---
 
 ## چرا سیلا؟
