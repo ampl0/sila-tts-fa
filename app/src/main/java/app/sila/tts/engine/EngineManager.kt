@@ -60,7 +60,18 @@ object EngineManager {
         if (!models.isOnnxInstalled(variant, precision)) return null
         return try {
             val cls = Class.forName("app.sila.tts.engine.OnnxEngine")
-            val ctor = cls.getConstructor(File::class.java, String::class.java, java.lang.Integer.TYPE)
+            // Robust lookup: exact public constructor first, then any declared
+            // 3-arg (File, String, int) constructor (survives R8 variations).
+            val ctor = try {
+                cls.getConstructor(File::class.java, String::class.java, java.lang.Integer.TYPE)
+            } catch (_: NoSuchMethodException) {
+                cls.declaredConstructors.firstOrNull { c ->
+                    c.parameterCount == 3 &&
+                        c.parameterTypes[0] == File::class.java &&
+                        c.parameterTypes[1] == String::class.java &&
+                        (c.parameterTypes[2] == java.lang.Integer.TYPE || c.parameterTypes[2] == java.lang.Integer::class.java)
+                }?.apply { isAccessible = true } ?: throw NoSuchMethodException("OnnxEngine(File,String,int) not found")
+            }
             val threads = if (settings.threads > 0) settings.threads else 2
             ctor.newInstance(models.onnxDir(variant), precision, threads) as TtsEngine
         } catch (t: Throwable) {

@@ -180,12 +180,20 @@ class VoicesActivity : Activity() {
         val packDir = app.models.onnxDir(app.settings.onnxVariant)
         val cls = Class.forName("app.sila.tts.engine.OnnxEngine")
         val threads = if (app.settings.threads > 0) app.settings.threads else 2
-        val engine = cls.getConstructor(File::class.java, String::class.java, java.lang.Integer.TYPE)
-            .newInstance(packDir, app.settings.onnxPrecision, threads)
+        val ctor = try {
+            cls.getConstructor(File::class.java, String::class.java, java.lang.Integer.TYPE)
+        } catch (_: NoSuchMethodException) {
+            cls.declaredConstructors.firstOrNull { c ->
+                c.parameterCount == 3 && c.parameterTypes[0] == File::class.java && c.parameterTypes[1] == String::class.java
+            }?.apply { isAccessible = true } ?: throw NoSuchMethodException("OnnxEngine(File,String,int) not found")
+        }
+        val engine = ctor.newInstance(packDir, app.settings.onnxPrecision, threads)
         try {
             val outEmb = File(packDir, "voices/$name.emb.bin")
-            cls.getMethod("cloneVoice", FloatArray::class.java, String::class.java, File::class.java)
-                .invoke(engine, samples, name, outEmb)
+            val cloneMethod = cls.methods.firstOrNull { it.name == "cloneVoice" }
+                ?: cls.declaredMethods.firstOrNull { it.name == "cloneVoice" }?.apply { isAccessible = true }
+                ?: throw NoSuchMethodException("cloneVoice not found")
+            cloneMethod.invoke(engine, samples, name, outEmb)
         } finally {
             (engine as? AutoCloseable)?.close()
         }

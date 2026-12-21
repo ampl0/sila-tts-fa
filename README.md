@@ -101,6 +101,7 @@ python3 tools/make_model_packs.py --src-miniphonon … --src-minionnx … --out 
 - [کارت مدل‌ها و منابع](docs/MODEL-CARDS.md)
 - [مستندات API](docs/API.md)
 - [تست‌ها و نتایج اندازه‌گیری](docs/TESTING.md)
+- [دام‌های تکراری و درس‌ها (چرا باگ‌های واقعی از تست رد شدند)](docs/PITFALLS-AND-LESSONS.md)
 - [عملکرد روی گوشی](docs/DEVICE-PERFORMANCE.md)
 - [مجوزها و انتساب](NOTICE.md)
 

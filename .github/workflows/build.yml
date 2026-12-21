@@ -33,6 +33,9 @@ jobs:
           fi
           ls -lh app/src/main/jniLibs/*/libptts_ffi.so || true
 
+      - name: API-surface guard (Java 9+ APIs + reflection keeps)
+        run: bash tools/check_api_surface.sh
+
       - name: Build mini + full APKs (per-ABI splits)
         run: |
           chmod +x gradlew
