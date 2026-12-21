@@ -16,6 +16,13 @@ for the fastest path and an **ONNX** engine for voice cloning and Lite.
 </p>
 <p align="center"><sub>صفحه اصلی سیلا (اجرای واقعی روی دستگاه مجازی PenguDroid) — اسکرین‌شات کامل در <code>docs/test-evidence/</code></sub></p>
 
+<p align="center">
+  <img src="docs/screenshots/models-dialog.jpg" width="300" alt="مدیریت مدل‌ها — همه پک‌ها با وضعیت نصب">
+  &nbsp;
+  <img src="docs/screenshots/settings-features.jpg" width="300" alt="تنظیمات — قابلیت‌های اضافی">
+</p>
+<p align="center"><sub>راست: مدیریت مدل‌ها (مینی فونون/ONNX، لایت ONNX، صداهای اضافه — با دانلود/حذف/خروجی ZIP) • چپ: تنظیمات و قابلیت‌های اضافی</sub></p>
+
 ---
 
 ## چرا سیلا؟

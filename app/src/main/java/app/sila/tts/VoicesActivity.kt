@@ -86,14 +86,16 @@ class VoicesActivity : Activity() {
             val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE); type = "audio/*"
             }
-            startActivityForResult(i, REQ_AUDIO)
+            try { startActivityForResult(i, REQ_AUDIO) }
+            catch (e: Exception) { Ui.toast(this, "برنامه انتخاب فایل صوتی در دسترس نیست: ${e.message}") }
         })
         addCard.addView(btnRow)
         addCard.addView(Ui.button(this, "وارد کردن صدای آماده فونون (.safetensors)") {
             val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
             }
-            startActivityForResult(i, REQ_SAFETENSORS)
+            try { startActivityForResult(i, REQ_SAFETENSORS) }
+            catch (e: Exception) { Ui.toast(this, "برنامه انتخاب فایل در دسترس نیست: ${e.message}") }
         })
         addCard.addView(Ui.body(this, "برای شبیه‌سازی صدا، پک ONNX لازم است (نسخه کامل برنامه). در نسخه کوچک، نمونه ضبط‌شده ذخیره می‌شود و تبدیل آن با ابزار دسکتاپ راهنما انجام می‌شود.", 12, Ui.MUTED))
         root.addView(addCard)

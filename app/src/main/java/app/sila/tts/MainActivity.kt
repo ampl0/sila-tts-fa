@@ -55,6 +55,10 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
         bind()
         restoreUi()
+        // Resume the local server if the user left it enabled (process may have been killed).
+        if (app.settings.serverEnabled && !ServerState.running) {
+            try { ServerService.start(this) } catch (_: Exception) { }
+        }
         wire()
         refreshModelUi()
         refreshVoices()
@@ -441,15 +445,20 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("وارد کردن مدل از دستگاه")
             .setItems(arrayOf("پوشه مدل فونون (config.json + model…)", "فایل ZIP پک مدل (فونون / ONNX مینی/لایت / صداهای اضافه)")) { _, which ->
-                if (which == 0) {
-                    val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                    startActivityForResult(i, REQ_IMPORT_TREE)
-                } else {
-                    val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "application/zip"
+                try {
+                    if (which == 0) {
+                        val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        startActivityForResult(i, REQ_IMPORT_TREE)
+                    } else {
+                        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "application/zip"
+                        }
+                        startActivityForResult(i, REQ_IMPORT_ZIP)
                     }
-                    startActivityForResult(i, REQ_IMPORT_ZIP)
+                } catch (e: Exception) {
+                    Ui.toast(this, "برنامه انتخاب فایل روی این دستگاه در دسترس نیست: ${e.message}")
+                    dlStatus.text = "انتخاب‌گر فایل در دسترس نیست — مدل را با دانلود داخلی بگیرید"
                 }
             }
             .setNegativeButton("انصراف", null)

@@ -85,7 +85,8 @@ class LexiconActivity : Activity() {
             val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
             }
-            startActivityForResult(i, REQ_IMPORT)
+            try { startActivityForResult(i, REQ_IMPORT) }
+            catch (e: Exception) { Ui.toast(this, "برنامه انتخاب فایل روی این دستگاه در دسترس نیست: ${e.message}") }
         })
         row.addView(Ui.button(this, "⬆ اشتراک / خروجی CSV") { exportCsv() })
         fileCard.addView(row)
