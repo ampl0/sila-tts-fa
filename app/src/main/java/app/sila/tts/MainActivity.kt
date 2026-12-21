@@ -312,13 +312,101 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun hasOnnxEngine(): Boolean = try {
+        Class.forName("app.sila.tts.engine.OnnxEngine"); true
+    } catch (_: Exception) { false }
+
+    /**
+     * Model manager: every pack listed with size + installed state, download /
+     * re-download / delete / export-ZIP actions per pack, and the storage
+     * locations. ONNX packs need the full flavor to run (mini flavor can
+     * still download/store them).
+     */
     private fun showPackDialog() {
-        val labels = PackCatalog.ALL.map { "${it.titleFa} (~${it.sizeMbApprox} MB)" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("دانلود پک مدل")
-            .setItems(labels) { _, which -> downloadPack(PackCatalog.ALL[which]) }
-            .setNegativeButton("انصراف", null)
-            .show()
+        lateinit var dialog: AlertDialog
+        val dlg = AlertDialog.Builder(this)
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(context, 16), Ui.dp(context, 8), Ui.dp(context, 16), Ui.dp(context, 8))
+        }
+        val scroll = ScrollView(this)
+        scroll.addView(column)
+        val onnxAvailable = hasOnnxEngine()
+        for (pack in PackCatalog.ALL) {
+            val installed = app.models.isPackInstalled(pack)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = getDrawable(R.drawable.bg_card)
+                setPadding(Ui.dp(context, 12), Ui.dp(context, 10), Ui.dp(context, 12), Ui.dp(context, 10))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = Ui.dp(context, 10)
+                }
+            }
+            val stateText = when {
+                installed -> "✓ نصب است (${Ui.faLong(app.models.dirSizeMb(app.models.packDirFor(pack)))} مگابایت روی گوشی)"
+                pack.kind == "onnx" && !onnxAvailable -> "نصب نیست — اجرا نیازمند نسخه کامل (full) است؛ دانلود و ذخیره‌سازی ممکن است"
+                else -> "نصب نیست"
+            }
+            row.addView(Ui.body(this@MainActivity, "${pack.titleFa} (~${Ui.faInt(pack.sizeMbApprox)} MB)", 15))
+            row.addView(Ui.body(this@MainActivity, stateText, 12, Ui.MUTED))
+            val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            fun actBtn(label: String, block: () -> Unit): Button {
+                val b = Ui.button(this@MainActivity, label) { block() }
+                val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                lp.marginEnd = Ui.dp(this@MainActivity, 6)
+                b.layoutParams = lp
+                return b
+            }
+            btns.addView(actBtn(if (installed) "دانلود مجدد" else "⬇ دانلود") {
+                dialog.dismiss()
+                downloadPack(pack)
+            })
+            if (installed) {
+                btns.addView(actBtn("اشتراک ZIP") {
+                    dlStatus.text = "در حال ساخت ZIP خروجی ${pack.fileName}…"
+                    bg.execute {
+                        try {
+                            val z = app.models.exportPackZip(pack)
+                            ui {
+                                if (z != null && z.isFile) shareFileGeneric(z, "application/zip", "خروجی مدل سیلا")
+                                else dlStatus.text = "خروجی ساخته نشد (پک روی گوشی نیست)"
+                            }
+                        } catch (e: Exception) {
+                            ui { dlStatus.text = "خطا در ساخت ZIP: ${e.message}" }
+                        }
+                    }
+                })
+                btns.addView(actBtn("🗑 حذف") {
+                    bg.execute {
+                        app.models.deletePack(pack)
+                        EngineManager.invalidate()
+                        ui {
+                            Ui.toast(this@MainActivity, "پک حذف شد: ${pack.titleFa}")
+                            refreshModelUi(); refreshVoices()
+                            dialog.dismiss()
+                        }
+                    }
+                })
+            }
+            row.addView(btns)
+            column.addView(row)
+        }
+        column.addView(Ui.body(this, "محل ذخیره مدل‌های دانلودشده (حافظه داخلی برنامه؛ با «اشتراک ZIP» به هرجا کپی می‌شود):\n${app.models.storageInfoText()}", 12, Ui.MUTED))
+        dialog = dlg.setTitle("مدیریت مدل‌ها — دانلود / حذف / خروجی")
+            .setView(scroll)
+            .setNegativeButton("بستن", null)
+            .create()
+        dialog.show()
+    }
+
+    private fun shareFileGeneric(file: File, mime: String, chooser: String) {
+        val uri = Uri.parse("content://${packageName}.share/${file.name}")
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(intent, chooser))
     }
 
     private fun downloadPack(pack: app.sila.tts.model.Pack) {
@@ -352,7 +440,7 @@ class MainActivity : Activity() {
     private fun showImportDialog() {
         AlertDialog.Builder(this)
             .setTitle("وارد کردن مدل از دستگاه")
-            .setItems(arrayOf("پوشه مدل فونون (config.json + model…)", "فایل ZIP پک مدل")) { _, which ->
+            .setItems(arrayOf("پوشه مدل فونون (config.json + model…)", "فایل ZIP پک مدل (فونون / ONNX مینی/لایت / صداهای اضافه)")) { _, which ->
                 if (which == 0) {
                     val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
                     startActivityForResult(i, REQ_IMPORT_TREE)
@@ -376,6 +464,7 @@ class MainActivity : Activity() {
         dlStatus.text = "در حال وارد کردن…"
         bg.execute {
             try {
+                var importMsg: String? = null
                 when (requestCode) {
                     REQ_IMPORT_TREE -> {
                         try {
@@ -390,15 +479,31 @@ class MainActivity : Activity() {
                     REQ_IMPORT_ZIP -> {
                         val tmp = File(cacheDir, "import-pack.zip")
                         contentResolver.openInputStream(uri)?.use { input -> tmp.outputStream().use { input.copyTo(it) } }
-                        val dest = app.models.phononDir
-                        app.models.installZip(tmp, dest)
+                        // Detect pack kind from contents: Phonon / ONNX mini|lite / voices.
+                        val imp = app.models.installPackZip(tmp)
                         tmp.delete()
+                        when (imp.kind) {
+                            "phonon" -> importMsg = if (imp.missing == null) {
+                                "✓ مدل مینی فونون وارد شد"
+                            } else "مدل ناقص است — این فایل دیده نشد: ${imp.missing}"
+                            "onnx" -> {
+                                app.settings.onnxVariant = imp.variant
+                                app.settings.onnxPrecision = imp.precision
+                                importMsg = if (imp.missing == null) {
+                                    "✓ مدل ONNX ${if (imp.variant == "lite") "لایت" else "مینی"} (${imp.precision}) وارد شد و فعال شد"
+                                } else "مدل ONNX ناقص است — این فایل دیده نشد: ${imp.missing}"
+                            }
+                            "voices" -> importMsg = if (imp.missing == null) {
+                                "✓ صداهای اضافه وارد شد"
+                            } else "صداها وارد شد، ولی پک ONNX مینی نصب نیست (اول مدل مینی ONNX را وارد کنید)"
+                            else -> importMsg = "این ZIP پک مدل سیلا نیست — فایل‌های لازم: config.json+model.safetensors (فونون) یا onnx/flow_lm_kv.onnx (ONNX)"
+                        }
                     }
                 }
                 EngineManager.invalidate()
                 ui {
-                    val missing = app.models.phononMissing()
-                    dlStatus.text = if (missing == null) "✓ مدل وارد شد" else "مدل ناقص است — این فایل دیده نشد: $missing"
+                    val missing = if (requestCode == REQ_IMPORT_ZIP) null else app.models.phononMissing()
+                    dlStatus.text = importMsg ?: if (missing == null) "✓ مدل وارد شد" else "مدل ناقص است — این فایل دیده نشد: $missing"
                     refreshModelUi(); refreshVoices()
                 }
             } catch (e: Exception) {

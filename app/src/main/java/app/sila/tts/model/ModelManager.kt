@@ -129,6 +129,74 @@ class ModelManager(private val context: Context) {
         return true
     }
 
+    /** Result of importing a pack zip: detected kind/variant/precision + completeness. */
+    data class PackImport(
+        val kind: String, // "phonon" | "onnx" | "voices" | "unknown"
+        val variant: String, // "mini" | "lite"
+        val precision: String, // "int8" | "int4" | "fp16" | "fp32"
+        val dest: File,
+        val missing: String?,
+    )
+
+    /**
+     * Install a pack zip by inspecting its contents (not by file name):
+     * Phonon (config.json + model.safetensors) -> model-phonon/;
+     * ONNX (flow_lm_kv.onnx) -> model-onnx-mini|lite/ with variant from
+     * manifest.json / folder name / constants size, precision from the
+     * onnx-<precision> folder; voices-only zips merge into the mini pack.
+     * Returns what was detected and whether anything required is missing.
+     */
+    fun installPackZip(zip: File): PackImport {
+        val names = ArrayList<String>()
+        var manifestText = ""
+        var constantsSize = -1L
+        java.util.zip.ZipFile(zip).use { zf ->
+            val en = zf.entries()
+            while (en.hasMoreElements()) {
+                val e = en.nextElement()
+                names += e.name
+                if (e.name.endsWith("manifest.json")) {
+                    manifestText = zf.getInputStream(e).readBytes().decodeToString()
+                }
+                if (e.name.endsWith("tts_constants.bin")) constantsSize = e.size
+            }
+        }
+        val joined = names.joinToString("\n")
+        val isVoicesOnly = names.isNotEmpty() && names.all { it.endsWith(".emb.bin") }
+        val isPhonon = names.any { it == "config.json" || it.endsWith("/config.json") } &&
+            names.any { it.endsWith("model.safetensors") || it.endsWith("model.q8.gguf") }
+        val isOnnx = names.any { it.contains("flow_lm_kv.onnx") }
+        val variant = when {
+            manifestText.contains("cilla-lite") -> "lite"
+            names.any { it.contains("lite", ignoreCase = true) } -> "lite"
+            constantsSize > 100_000L -> "lite"
+            else -> "mini"
+        }
+        val precision = when {
+            joined.contains("onnx-int4") -> "int4"
+            joined.contains("onnx-fp32") -> "fp32"
+            joined.contains("onnx-fp16") -> "fp16"
+            else -> "int8"
+        }
+        return when {
+            isVoicesOnly -> {
+                val dest = onnxDir("mini")
+                installZip(zip, dest, merge = true)
+                PackImport("voices", "mini", precision, dest, onnxMissing("mini", "int8"))
+            }
+            isPhonon -> {
+                installZip(zip, phononDir)
+                PackImport("phonon", "mini", precision, phononDir, phononMissing())
+            }
+            isOnnx -> {
+                val dest = onnxDir(variant)
+                installZip(zip, dest)
+                PackImport("onnx", variant, precision, dest, onnxMissing(variant, precision))
+            }
+            else -> PackImport("unknown", variant, precision, phononDir, "config.json / onnx/flow_lm_kv.onnx")
+        }
+    }
+
     fun installZip(zip: File, dest: File, merge: Boolean = false) {
         val staging = File(context.filesDir, dest.name + ".staging")
         staging.deleteRecursively(); staging.mkdirs()
@@ -236,6 +304,75 @@ class ModelManager(private val context: Context) {
         } finally {
             staging.deleteRecursively()
         }
+    }
+
+    /** Is this catalog pack currently installed (by its own completeness check)? */
+    fun isPackInstalled(pack: Pack): Boolean = when (pack.id) {
+        "mini-phonon" -> isPhononInstalled()
+        "mini-onnx-int8" -> isOnnxInstalled("mini", "int8")
+        "lite-onnx-int8" -> isOnnxInstalled("lite", "int8")
+        "voices-extra" -> onnxVoices("mini").size > 3
+        else -> false
+    }
+
+    fun packDirFor(pack: Pack): File = when {
+        pack.kind == "phonon" -> phononDir
+        pack.variant == "lite" -> onnxDir("lite")
+        else -> onnxDir("mini")
+    }
+
+    fun deletePack(pack: Pack) {
+        val dir = packDirFor(pack)
+        synchronized(this) {
+            if (pack.id == "voices-extra") {
+                // remove only the extra .emb.bin voices, keep the base mini pack
+                File(dir, "voices").listFiles { f -> f.name.endsWith(".emb.bin") }
+                    ?.filter { it.name.removeSuffix(".emb.bin") !in setOf("parisa", "voice1", "voice2") }
+                    ?.forEach { it.delete() }
+            } else {
+                dir.deleteRecursively()
+            }
+        }
+    }
+
+    /**
+     * Zip an installed pack folder into cacheDir/<rootname>.zip (same layout as the
+     * release packs) so the user can access/copy/share their downloaded models —
+     * app-private storage is not visible in the file manager.
+     * Blocking; call off the main thread. Returns the zip file, or null if absent.
+     */
+    fun exportPackZip(pack: Pack): File? {
+        val srcRoot = packDirFor(pack)
+        if (!srcRoot.isDirectory) return null
+        val rootName = when (pack.id) {
+            "mini-phonon" -> "sila-mini-phonon"
+            "mini-onnx-int8" -> "sila-mini-onnx"
+            "lite-onnx-int8" -> "sila-lite-onnx"
+            else -> "sila-voices-extra"
+        }
+        val out = File(context.cacheDir, "$rootName.zip")
+        java.util.zip.ZipOutputStream(out.outputStream()).use { zos ->
+            val prefixLen = srcRoot.absolutePath.length + 1
+            srcRoot.walkTopDown().forEach { f ->
+                if (f.isFile) {
+                    val rel = f.absolutePath.substring(prefixLen).replace(File.separatorChar, '/')
+                    val entry = java.util.zip.ZipEntry("$rootName/$rel")
+                    zos.putNextEntry(entry)
+                    f.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+        }
+        return out
+    }
+
+    /** Human-readable storage locations (shown in the model manager dialog). */
+    fun storageInfoText(): String = buildString {
+        append("فونون مینی: files/model-phonon/ (${dirSizeMb(phononDir)} MB)\n")
+        append("ONNX مینی: files/model-onnx-mini/ (${dirSizeMb(onnxDir("mini"))} MB)\n")
+        append("ONNX لایت: files/model-onnx-lite/ (${dirSizeMb(onnxDir("lite"))} MB)\n")
+        append("صداهای شخصی: files/voices-custom/\n")
+        append("تاریخچه: files/history/")
     }
 
     companion object { private const val TAG = "SilaModels" }
