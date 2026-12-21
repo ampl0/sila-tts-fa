@@ -115,6 +115,62 @@ public class TestMain {
         check("split pieces sized", allSized, pieces.toString());
         check("split keeps last", !pieces.isEmpty() && pieces.get(pieces.size() - 1).contains("جمله آخر"), pieces.toString());
 
+        // 6) Long-text scenarios (paragraphs / giant sentence / empty) — splitting behaviour
+        {
+            String para1 = "این جمله نخست پاراگراف اول است. باران از بامداد آغاز شده و خیابان‌ها خیس‌اند. "
+                    + "مردم با چترهای رنگی از کوچه‌ها می‌گذرند و صدای قطره‌ها روی برگ‌ها شنیده می‌شود. "
+                    + "در انتهای کوچه، پیرمردی کتاب می‌خواند و گاه‌به‌گاه به آسمان نگاه می‌کند. "
+                    + "هوای خنک پاییزی بوی خاک باران‌خورده را در هوا پخش کرده است. "
+                    + "مدرسه‌ها تعطیل شده‌اند و بچه‌ها در خانه بازی می‌کنند.";
+            String para2 = "در پاراگراف دوم، داستان ادامه پیدا می‌کند. پیرمرد کتاب را می‌بندد و برمی‌خیزد. "
+                    + "او چای تازه‌ای دم می‌کند و کنار پنجره می‌نشیند. از دور، صدای قطار می‌آید و "
+                    + "ابرها به‌آرامی از روی شهر رد می‌شوند. شب نزدیک است و چراغ‌های خیابان یکی‌یکی روشن می‌شوند. "
+                    + "شهر کوچک در سکوت فرو می‌رود و فقط صدای باران می‌ماند.";
+            long t0 = System.nanoTime();
+            List<String> pieces1 = PersianText.textToPieces(para1, SentenceSplitter.CHAR_COUNTER);
+            List<String> pieces12 = PersianText.textToPieces(para1 + " " + para2, SentenceSplitter.CHAR_COUNTER);
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            check("long: 1 paragraph pieces", pieces1.size() >= 3, "pieces=" + pieces1.size());
+            check("long: 2 paragraphs more pieces", pieces12.size() > pieces1.size(), pieces1.size() + " -> " + pieces12.size());
+            boolean sized = true;
+            for (String pc : pieces12) if (SentenceSplitter.CHAR_COUNTER.count(pc) > 96) sized = false;
+            check("long: pieces bounded (~<=80tok style)", sized, pieces12.toString());
+            // word preservation: joined pieces must contain every normalized word of input
+            String joinedPieces = String.join(" ", pieces12);
+            String normalizedInput = PersianText.normalize(PersianText.withEnd(para1 + " " + para2));
+            List<String> inWords = SentenceSplitter.wordsOf(normalizedInput), outWords = SentenceSplitter.wordsOf(joinedPieces);
+            check("long: words preserved", inWords.equals(outWords), inWords.size() + " vs " + outWords.size());
+            check("long: split fast", ms < 5000, ms + "ms");
+
+            String giant = "کلمه ".repeat(300).trim(); // one giant sentence, no punctuation
+            List<String> gp = PersianText.textToPieces(giant, SentenceSplitter.CHAR_COUNTER);
+            boolean gSized = true;
+            for (String pc : gp) if (SentenceSplitter.CHAR_COUNTER.count(pc) > 96) gSized = false;
+            int gWords = 0; for (String pc : gp) gWords += SentenceSplitter.wordsOf(pc).size();
+            check("giant sentence split into many", gp.size() >= 5 && gSized && gWords == 300,
+                    "pieces=" + gp.size() + " words=" + gWords);
+
+            check("empty text -> no pieces", PersianText.textToPieces("   ", SentenceSplitter.CHAR_COUNTER).isEmpty(), "");
+            check("punct only -> no pieces", PersianText.textToPieces("؟؟؟", SentenceSplitter.CHAR_COUNTER).isEmpty(),
+                    PersianText.textToPieces("؟؟؟", SentenceSplitter.CHAR_COUNTER).toString());
+        }
+
+        // 7) Streaming WAV write (bounded-memory export path)
+        {
+            java.io.File sf = File.createTempFile("sila-stream", ".wav");
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(sf)) {
+                WavIo.writeHeader(fos, 24000);
+                WavIo.writePcm16(fos, new float[]{0.1f, -0.2f, 0.3f});
+                WavIo.writePcm16(fos, new float[]{0.0f, 0.5f});
+                fos.flush();
+            }
+            WavIo.patchHeader(sf, 24000, 10);
+            WavIo.Wav sw = WavIo.read(sf);
+            check("streaming wav roundtrip", sw.samples.length == 5 && sw.sampleRate == 24000
+                    && Math.abs(sw.samples[4] - 0.5f) < 0.01, "len=" + sw.samples.length);
+            sf.delete();
+        }
+
         System.out.println("RESULT passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);
     }

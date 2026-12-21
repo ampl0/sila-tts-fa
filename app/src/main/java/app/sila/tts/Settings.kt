@@ -18,10 +18,41 @@ class Settings(context: Context) {
         get() = prefs.getString("engine", "auto") ?: "auto"
         set(v) = prefs.edit().putString("engine", v).apply()
 
-    /** RAYON_NUM_THREADS / ORT threads: 0 = auto (2 on phones), else 1..6. Must be set before first native load. */
+    /** ORT/Rayon threads: 0 = auto (big-core count from HwProfile), else 1..6. */
     var threads: Int
         get() = prefs.getInt("threads", 0)
         set(v) = prefs.edit().putInt("threads", v).apply()
+
+    /** Performance profile: "auto" | "speed" (all big cores) | "eco" (fewer threads, no spinning). */
+    var perfProfile: String
+        get() = prefs.getString("perf_profile", "auto") ?: "auto"
+        set(v) = prefs.edit().putString("perf_profile", v).apply()
+
+    /**
+     * Execution providers: "auto" (NNAPI for the fixed-shape encoder when available,
+     * CPU otherwise) | "off" | "nnapi" (encoder+decoder) | "nnapi_all" | "xnnpack".
+     */
+    var epMode: String
+        get() = prefs.getString("ep_mode", "auto") ?: "auto"
+        set(v) = prefs.edit().putString("ep_mode", v).apply()
+
+    /** Cache ORT's fused/optimized graphs on disk (faster second launch; ~10-40 MB). */
+    var cacheGraphs: Boolean
+        get() = prefs.getBoolean("cache_graphs", true)
+        set(v) = prefs.edit().putBoolean("cache_graphs", v).apply()
+
+    /** Concrete thread count for the current hardware + profile (0 in prefs = auto). */
+    fun resolvedThreads(hw: app.sila.tts.engine.HwProfile): Int {
+        val t = threads
+        if (t > 0) return t
+        return when (perfProfile) {
+            "eco" -> hw.ecoThreads
+            else -> hw.recommendedThreads
+        }
+    }
+
+    /** ORT's busy-wait between parallel ops: on for "speed", off for auto/eco (heat). */
+    fun allowSpinning(): Boolean = perfProfile == "speed"
 
     /** Sampling temperature for the flow LM; model default is 0.3. 0 = deterministic-ish. */
     var temperature: Float
@@ -163,11 +194,5 @@ class Settings(context: Context) {
         set(v) = prefs.edit().putBoolean("feature_custom_g2p", v).apply()
 
     /** RAYON threads value to export before the first native load (process-wide, once). */
-    fun rayonThreads(): String {
-        val t = threads
-        return when {
-            t > 0 -> t.toString()
-            else -> "2"
-        }
-    }
+    fun rayonThreads(): String = threads.toString()
 }

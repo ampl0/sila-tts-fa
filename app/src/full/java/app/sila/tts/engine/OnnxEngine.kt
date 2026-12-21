@@ -1,6 +1,8 @@
 package app.sila.tts.engine
 
 import android.util.Log
+import app.sila.tts.Settings
+import app.sila.tts.debug.SilaLog
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -13,10 +15,12 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * Constructed reflectively by EngineManager (full flavor only).
  */
-class OnnxEngine(
+class OnnxEngine @JvmOverloads constructor(
     private val packDir: File,
     private val precision: String,
     threads: Int,
+    epMode: String = "auto",
+    cacheGraphs: Boolean = true,
 ) : TtsEngine {
 
     override val id: String = "onnx-${packDir.name.removePrefix("model-onnx-")}-$precision"
@@ -29,13 +33,30 @@ class OnnxEngine(
     @Volatile private var currentVoice: String? = null
 
     init {
-        core = OnnxPocketCore(packDir, precisionDir, threads)
+        val cfg = OnnxPocketCore.Config.withThreads(threads).apply {
+            this.epMode = epMode
+            this.verbose = false
+            this.logger = OnnxPocketCore.Logger { msg -> SilaLog.i("SilaOnnxTune", msg) }
+            if (cacheGraphs) {
+                cacheDir = File(packDir.parentFile ?: packDir, "ort-cache")
+                cacheKey = "${packDir.name}-$precision-${threads}t"
+            }
+        }
+        core = OnnxPocketCore(packDir, precisionDir, cfg)
+        SilaLog.i("SilaOnnx", "loaded $id threads=$threads ep=$epMode backends=${core.backendSummary()}")
         val tokFile = listOf(
             File(packDir, "tokenizer.json"),
             File(packDir, "tokenizer-config/tokenizer.json"),
         ).firstOrNull { it.isFile } ?: error("tokenizer.json missing in ONNX pack")
         tokenizer = BpeTokenizer(tokFile)
+        // Warm the graphs + arenas off the UI thread's critical path.
+        Thread({ try { core.warmup() } catch (_: Throwable) { } }, "sila-warmup").apply {
+            isDaemon = true; priority = Thread.MIN_PRIORITY + 1; start()
+        }
     }
+
+    /** Effective execution providers per graph, e.g. "ENCODER=NNAPI+CPU(4t)". */
+    fun backendSummary(): String = core.backendSummary()
 
     override fun voices(): List<String> {
         val vd = File(packDir, "voices")
@@ -93,15 +114,27 @@ class OnnxEngine(
         }
     }
 
-    /** Clone a voice from 24 kHz mono samples; writes [outEmb] (.emb.bin) and makes it speakable. */
+    /**
+     * Clone a voice from 24 kHz mono samples; writes the embedding into the pack's
+     * voices folder (so it is speakable immediately) and, when [outEmb] is a
+     * different path, copies it there too.
+     *
+     * NOTE: callers usually pass outEmb = pack/voices/<name>.emb.bin. Kotlin's
+     * File.copyTo(overwrite=true) deletes the destination BEFORE reading the
+     * source, so copying a file onto itself deleted the embedding and threw
+     * FileNotFoundException (the real-device "ساخت صدا ناموفق" bug, Dec 21).
+     * Always write the target first and skip the copy when paths match.
+     */
     fun cloneVoice(samples24k: FloatArray, voiceName: String, outEmb: File): String {
         require(core.hasEncoder()) { "pack has no mimi_encoder.onnx — cloning unavailable for this precision" }
         val emb = core.encodePromptToEmb(samples24k)
-        outEmb.parentFile?.mkdirs()
-        OnnxPocketCore.writeEmbBin(outEmb, emb)
-        File(packDir, "voices").mkdirs()
-        // usable immediately under voiceName (copy into pack voices)
-        outEmb.copyTo(File(packDir, "voices/$voiceName.emb.bin"), overwrite = true)
+        val packVoices = File(packDir, "voices").apply { mkdirs() }
+        val target = File(packVoices, "$voiceName.emb.bin")
+        OnnxPocketCore.writeEmbBin(target, emb)
+        if (outEmb.canonicalPath != target.canonicalPath) {
+            outEmb.parentFile?.mkdirs()
+            target.copyTo(outEmb, overwrite = true)
+        }
         voiceCache.remove(voiceName)
         return voiceName
     }

@@ -90,6 +90,44 @@ public final class WavIo {
         try (OutputStream out = new FileOutputStream(f)) { write(out, samples, sampleRate); }
     }
 
+    /** Write a WAV header with placeholder sizes (for streaming writes; call patchHeader at the end). */
+    public static void writeHeader(OutputStream out, int sampleRate) throws IOException {
+        out.write(headerBytes(sampleRate, 0));
+        out.flush();
+    }
+
+    /** Patch RIFF/data sizes after streaming PCM16 chunks via writePcm16. */
+    public static void patchHeader(File f, int sampleRate, long dataBytes) throws IOException {
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "rw")) {
+            raf.seek(4);
+            raf.write(new byte[]{(byte) (36 + dataBytes), (byte) ((36 + dataBytes) >> 8), (byte) ((36 + dataBytes) >> 16), (byte) ((36 + dataBytes) >> 24)});
+            raf.seek(40);
+            raf.write(new byte[]{(byte) dataBytes, (byte) (dataBytes >> 8), (byte) (dataBytes >> 16), (byte) (dataBytes >> 24)});
+        }
+    }
+
+    /** Append PCM16 samples (streaming export; bounded memory for long texts). */
+    public static void writePcm16(OutputStream out, float[] samples) throws IOException {
+        byte[] buf = new byte[8192];
+        int n = 0;
+        for (float s : samples) {
+            float c = Math.max(-1f, Math.min(1f, s));
+            int v = Math.round(c * 32767f);
+            buf[n++] = (byte) v; buf[n++] = (byte) (v >> 8);
+            if (n == buf.length) { out.write(buf); n = 0; }
+        }
+        if (n > 0) out.write(buf, 0, n);
+    }
+
+    private static byte[] headerBytes(int sampleRate, int dataBytes) {
+        byte[] header = new byte[44];
+        putStr(header, 0, "RIFF"); putU32(header, 4, 36 + dataBytes); putStr(header, 8, "WAVE");
+        putStr(header, 12, "fmt "); putU32(header, 16, 16); putU16(header, 20, 1);
+        putU16(header, 22, 1); putU32(header, 24, sampleRate); putU32(header, 28, sampleRate * 2);
+        putU16(header, 32, 2); putU16(header, 34, 16); putStr(header, 36, "data"); putU32(header, 40, dataBytes);
+        return header;
+    }
+
     public static void write(OutputStream out, float[] samples, int sampleRate) throws IOException {
         int dataBytes = samples.length * 2;
         byte[] header = new byte[44];

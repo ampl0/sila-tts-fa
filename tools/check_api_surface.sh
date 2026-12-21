@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 fail=0
 
 echo "== forbidden Java 9+ APIs in Java core =="
-if grep -rnE "appendTail\(|appendReplacement\(|List\.of\(|Map\.of\(|Set\.of\(|java\.util\.Optional|String\.repeat\(" \
+if grep -rnE "appendTail\(|appendReplacement\(|\bList\.of\(|\bMap\.of\(|\bSet\.of\(|java\.util\.Optional|String\.repeat\(" \
      app/src/main/java/app/sila/tts/persian app/src/main/java/app/sila/tts/audio \
      app/src/full/java/app/sila/tts/engine/OnnxPocketCore.java 2>/dev/null \
      | grep -v "^\s*//" | grep -v "NOTE: manual append"; then
@@ -26,10 +26,14 @@ import sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])
 dex = b"".join(z.read(n) for n in z.namelist() if n.endswith(".dex"))
 ok = True
-for cls in ["Lapp/sila/tts/engine/OnnxEngine;", "Lapp/sila/tts/engine/OnnxG2p;"]:
-    found = cls.encode() in dex
-    print(("OK  " if found else "FAIL") + f"  {cls} in dex: {found}")
-    ok = ok and found
+has_ort = b"Lai/onnxruntime/OrtEnvironment;" in dex
+if not has_ort:
+    print("OK  mini flavor: no ONNX Runtime in dex (reflection classes not expected)")
+else:
+    for cls in ["Lapp/sila/tts/engine/OnnxEngine;", "Lapp/sila/tts/engine/OnnxG2p;"]:
+        found = cls.encode() in dex
+        print(("OK  " if found else "FAIL") + f"  {cls} in dex: {found}")
+        ok = ok and found
 sys.exit(0 if ok else 1)
 PY
   [ $? -eq 0 ] || fail=1

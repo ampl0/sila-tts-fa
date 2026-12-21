@@ -150,6 +150,11 @@ class SynthPipeline(
         onPiece: ((index: Int, total: Int, pieceTtfaMs: Long) -> Unit)? = null,
     ): Result {
         stopped = false
+        // Synthesis is latency-critical: raise this worker above UI/background
+        // priority (restored in finally) so the scheduler prefers it on big cores.
+        val prevPrio = try { android.os.Process.getThreadPriority(android.os.Process.myTid()) } catch (_: Throwable) { 0 }
+        try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) } catch (_: Throwable) { }
+        try {
         val pieces = preparePieces(rawText)
         if (pieces.isEmpty()) throw SynthError.EmptyText()
         val engine = EngineManager.engine(context, settings, models) ?: throw SynthError.NoModel()
@@ -199,19 +204,39 @@ class SynthPipeline(
         }
         val wallSec = (System.nanoTime() - wallStart) / 1e9
         return Result(pieces.size, totalSamples / 24000.0, wallSec, if (firstAudioMs < 0) 0 else firstAudioMs, engine.id)
+        } finally {
+            try { android.os.Process.setThreadPriority(prevPrio) } catch (_: Throwable) { }
+        }
     }
 
-    /** Synthesize fully in memory then write a 24 kHz PCM16 WAV (with sentence pauses baked in). */
+    /**
+     * Stream a 24 kHz PCM16 WAV to disk piece by piece (bounded memory — a
+     * whole book chapter does not sit in RAM). Per-piece peak guard inside
+     * synthesizeStreaming still applies; the header is patched at the end,
+     * so even a stopped export leaves a valid (partial) WAV. Deletes nothing:
+     * callers check [stopped] and may discard the partial file.
+     */
     fun synthesizeToWav(rawText: String, voice: String?, speed: Float, outWav: File, onPiece: ((Int, Int, Long) -> Unit)? = null): Result {
         val effectiveSpeed = if (settings.featureExportSpeed) speed else 1f
-        val collected = ArrayList<FloatArray>()
-        val result = synthesizeStreaming(rawText, voice, effectiveSpeed, ChunkSink { chunk ->
-            collected += chunk.copyOf(); !stopped
-        }, onPiece)
-        val audio = AudioDsp.joinPieces(collected, WavIo.SAMPLE_RATE, 0.0)
-        val normed = if (settings.peakNormalize) AudioDsp.peakNormalize(audio, 0.89f) else audio
-        WavIo.write(outWav, normed, WavIo.SAMPLE_RATE)
-        return result
+        var dataBytes = 0L
+        val fos = java.io.FileOutputStream(outWav)
+        try {
+            WavIo.writeHeader(fos, WavIo.SAMPLE_RATE)
+            val result = synthesizeStreaming(rawText, voice, effectiveSpeed, ChunkSink { chunk ->
+                WavIo.writePcm16(fos, chunk)
+                dataBytes += chunk.size * 2L
+                !stopped
+            }, onPiece)
+            fos.flush()
+            WavIo.patchHeader(outWav, WavIo.SAMPLE_RATE, dataBytes)
+            return result
+        } catch (t: Throwable) {
+            try { fos.flush() } catch (_: Exception) { }
+            try { if (dataBytes > 0) WavIo.patchHeader(outWav, WavIo.SAMPLE_RATE, dataBytes) } catch (_: Exception) { }
+            throw t
+        } finally {
+            fos.close()
+        }
     }
 
     /** Synthesize fully in memory (for the HTTP server). */

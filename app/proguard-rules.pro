@@ -15,7 +15,9 @@
 -keepnames class app.sila.tts.engine.OnnxG2p
 -keep class app.sila.tts.engine.OnnxEngine {
     public <init>(java.io.File, java.lang.String, int);
+    public <init>(java.io.File, java.lang.String, int, java.lang.String, boolean);
     public java.lang.String cloneVoice(float[], java.lang.String, java.io.File);
+    public java.lang.String backendSummary();
 }
 -keep class app.sila.tts.engine.OnnxG2p {
     public <init>(java.io.File);

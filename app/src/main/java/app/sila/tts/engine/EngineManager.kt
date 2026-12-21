@@ -31,22 +31,27 @@ object EngineManager {
     @Synchronized
     fun engine(context: Context, settings: Settings, models: ModelManager): TtsEngine? {
         val want = settings.engine
-        val key = "$want|${settings.onnxVariant}|${settings.onnxPrecision}|${settings.threads}"
+        val hw = Hw.get(context)
+        val threads = settings.resolvedThreads(hw)
+        // "auto" only uses NNAPI where the device actually exposes NNAPI; some
+        // ROMs/emulators have a broken NNAPI that crashes in createSession.
+        val ep = if (settings.epMode == "auto" && !hw.nnapi) "off" else settings.epMode
+        val key = "$want|${settings.onnxVariant}|${settings.onnxPrecision}|$threads|$ep|${settings.cacheGraphs}"
         cached?.let { if (cachedKey == key) return it }
         invalidate()
         val engine: TtsEngine? = when (want) {
-            "phonon" -> loadPhonon(settings, models)
-            "onnx" -> loadOnnx(settings, models)
-            else -> loadPhonon(settings, models) ?: loadOnnx(settings, models)
+            "phonon" -> loadPhonon(settings, models, threads)
+            "onnx" -> loadOnnx(settings, models, threads, ep)
+            else -> loadPhonon(settings, models, threads) ?: loadOnnx(settings, models, threads, ep)
         }
         if (engine != null) { cached = engine; cachedKey = key }
         return engine
     }
 
-    private fun loadPhonon(settings: Settings, models: ModelManager): TtsEngine? {
+    private fun loadPhonon(settings: Settings, models: ModelManager, threads: Int): TtsEngine? {
         if (!models.isPhononInstalled()) return null
         return try {
-            PhononEngine.load(models.phononDir, settings.threads)
+            PhononEngine.load(models.phononDir, threads)
         } catch (t: Throwable) {
             android.util.Log.e("SilaEngine", "phonon load failed", t)
             SilaLog.e("SilaEngine", "phonon load failed", t)
@@ -54,7 +59,7 @@ object EngineManager {
         }
     }
 
-    private fun loadOnnx(settings: Settings, models: ModelManager): TtsEngine? {
+    private fun loadOnnx(settings: Settings, models: ModelManager, threads: Int, ep: String): TtsEngine? {
         val variant = settings.onnxVariant
         val precision = settings.onnxPrecision
         if (!models.isOnnxInstalled(variant, precision)) return null
@@ -62,7 +67,16 @@ object EngineManager {
             val cls = Class.forName("app.sila.tts.engine.OnnxEngine")
             // Robust lookup: exact public constructor first, then any declared
             // 3-arg (File, String, int) constructor (survives R8 variations).
-            val ctor = try {
+            // Preferred: (File, String, int, String, boolean) with EP + graph-cache tuning.
+            val tuned = cls.declaredConstructors.firstOrNull { c ->
+                c.parameterCount == 5 &&
+                    c.parameterTypes[0] == File::class.java &&
+                    c.parameterTypes[1] == String::class.java &&
+                    (c.parameterTypes[2] == java.lang.Integer.TYPE || c.parameterTypes[2] == java.lang.Integer::class.java) &&
+                    c.parameterTypes[3] == String::class.java &&
+                    (c.parameterTypes[4] == java.lang.Boolean.TYPE || c.parameterTypes[4] == java.lang.Boolean::class.java)
+            }
+            val ctor = tuned ?: try {
                 cls.getConstructor(File::class.java, String::class.java, java.lang.Integer.TYPE)
             } catch (_: NoSuchMethodException) {
                 cls.declaredConstructors.firstOrNull { c ->
@@ -70,10 +84,14 @@ object EngineManager {
                         c.parameterTypes[0] == File::class.java &&
                         c.parameterTypes[1] == String::class.java &&
                         (c.parameterTypes[2] == java.lang.Integer.TYPE || c.parameterTypes[2] == java.lang.Integer::class.java)
-                }?.apply { isAccessible = true } ?: throw NoSuchMethodException("OnnxEngine(File,String,int) not found")
+                } ?: throw NoSuchMethodException("OnnxEngine(File,String,int) not found")
             }
-            val threads = if (settings.threads > 0) settings.threads else 2
-            ctor.newInstance(models.onnxDir(variant), precision, threads) as TtsEngine
+            ctor.isAccessible = true
+            val args = if (tuned != null)
+                arrayOf<Any>(models.onnxDir(variant), precision, threads, ep, settings.cacheGraphs)
+            else
+                arrayOf<Any>(models.onnxDir(variant), precision, threads)
+            ctor.newInstance(*args) as TtsEngine
         } catch (t: Throwable) {
             android.util.Log.e("SilaEngine", "onnx load failed (full flavor required)", t)
             SilaLog.e("SilaEngine", "onnx load failed (full flavor required)", t)

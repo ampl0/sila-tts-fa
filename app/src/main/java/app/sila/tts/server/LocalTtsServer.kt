@@ -207,6 +207,7 @@ class LocalTtsServer(private val context: Context) {
         val body = JSONObject(String(req.body, StandardCharsets.UTF_8))
         val text = body.optString("input").ifBlank { body.optString("text") }
         if (text.isBlank()) return json(400, JSONObject().put("error", "missing input/text").toString())
+        if (text.length > 20000) return json(413, JSONObject().put("error", "text too long (max 20000 chars) — split into chunks").toString())
         val voice = body.optString("voice").ifBlank { null }
         val speed = (if (body.has("speed")) body.optDouble("speed", 1.0) else 1.0).toFloat().coerceIn(0.25f, 4f)
         val format = body.optString("response_format", "wav").lowercase()

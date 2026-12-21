@@ -1,6 +1,10 @@
 package app.sila.tts.ui
 
+import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
@@ -163,6 +167,46 @@ object Ui {
 
     fun faInt(v: Int): String = faDigits(v.toString())
     fun faLong(v: Long): String = faDigits(v.toString())
+
+    /** Enable/disable Sila's system TTS service component (as in Settings > قابلیت‌های اضافی). */
+    fun setSystemTtsComponentEnabled(ctx: Context, on: Boolean) {
+        try {
+            ctx.packageManager.setComponentEnabledSetting(
+                ComponentName(ctx.packageName, "app.sila.tts.service.SilaTtsService"),
+                if (on) android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                else android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                android.content.pm.PackageManager.DONT_KILL_APP,
+            )
+        } catch (e: Exception) {
+            app.sila.tts.debug.SilaLog.w("SilaUi", "setSystemTtsComponentEnabled($on) failed", e)
+        }
+    }
+
+    /**
+     * Open the system Text-to-Speech settings directly (engine picker),
+     * trying in order: ACTION_TTS_SETTINGS -> AOSP component -> Accessibility.
+     * Used by the "set Sila as system voice" buttons.
+     */
+    fun openSystemTtsSettings(activity: Activity) {
+        val candidates: List<Pair<String, Intent>> = listOf(
+            "tts_settings_intent" to Intent("android.settings.TTS_SETTINGS"),
+            "aosp_tts_component" to Intent().setComponent(
+                ComponentName("com.android.settings", "com.android.settings.tts.TextToSpeechSettings")
+            ),
+            "accessibility_settings" to Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+        )
+        for ((name, intent) in candidates) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                activity.startActivity(intent)
+                app.sila.tts.debug.SilaLog.i("SilaUi", "opened system TTS settings via $name")
+                return
+            } catch (e: Exception) {
+                app.sila.tts.debug.SilaLog.w("SilaUi", "TTS settings route $name failed: ${e.message}")
+            }
+        }
+        toast(activity, "تنظیمات گفتار سیستم یافت نشد — تنظیمات اندروید > دسترسی‌پذیری > خروجی صدا > سیلا را انتخاب کنید")
+    }
 
     fun scrollRoot(ctx: Context): ScrollView {
         val sv = ScrollView(ctx)

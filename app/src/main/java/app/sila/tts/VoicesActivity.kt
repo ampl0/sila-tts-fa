@@ -13,6 +13,8 @@ import android.os.Bundle
 import android.widget.*
 import app.sila.tts.audio.AudioDecode
 import app.sila.tts.audio.WavIo
+import app.sila.tts.debug.SilaLog
+import app.sila.tts.engine.Hw
 import app.sila.tts.engine.ChunkSink
 import app.sila.tts.engine.EngineManager
 import app.sila.tts.engine.SynthPipeline
@@ -90,6 +92,38 @@ class VoicesActivity : Activity() {
             catch (e: Exception) { Ui.toast(this, "برنامه انتخاب فایل صوتی در دسترس نیست: ${e.message}") }
         })
         addCard.addView(btnRow)
+        run {
+            // Prompt WAVs already placed in files/voices-custom (adb push, file manager
+            // export, or a previous recording): one tap clones without a file picker.
+            val localWavs = app.models.customVoicesDir.listFiles { f -> f.isFile && f.name.endsWith(".wav", true) }
+                ?.sortedBy { it.name } ?: emptyList()
+            if (localWavs.isNotEmpty()) {
+                addCard.addView(Ui.body(this, "فایل‌های WAV موجود در پوشه صداهای سفارشی:", 12, Ui.MUTED))
+                for (f in localWavs.take(6)) {
+                    addCard.addView(Ui.button(this, "🎧 ساخت صدا از ${f.name}") {
+                        if (!consent.isChecked) { Ui.toast(this, "ابتدا تیک اجازه را بزنید"); return@button }
+                        val raw = nameInput.text.toString().trim()
+                        val base = raw.ifEmpty { f.nameWithoutExtension }
+                        val name = if (base.startsWith("user_")) base else "user_$base"
+                        statusLbl.text = "در حال خواندن ${f.name}…"
+                        bg.execute {
+                            try {
+                                val w = WavIo.read(f)
+                                val samples = if (w.sampleRate == 24000) w.samples else WavIo.resample(w.samples, w.sampleRate, 24000)
+                                val wavFile = File(app.models.customVoicesDir, "$name.wav")
+                                if (wavFile.canonicalPath != f.canonicalPath) WavIo.write(wavFile, samples, 24000)
+                                runOnUiThread { statusLbl.text = "فایل خوانده شد (${Ui.faNum(samples.size / 24000.0, 1)} ثانیه) — در حال ساخت صدا…" }
+                                cloneFromSamples(name, samples, wavFile)
+                            } catch (e: Throwable) {
+                                val cause = unwrap(e)
+                                SilaLog.e(TAG, "local wav read failed: ${f.name}", cause)
+                                runOnUiThread { statusLbl.text = "خطا در خواندن فایل: ${cause.javaClass.simpleName}: ${cause.message}" }
+                            }
+                        }
+                    })
+                }
+            }
+        }
         addCard.addView(Ui.button(this, "وارد کردن صدای آماده فونون (.safetensors)") {
             val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
@@ -143,8 +177,10 @@ class VoicesActivity : Activity() {
                 WavIo.write(wavFile, samples, 24000)
                 runOnUiThread { statusLbl.text = "ضبط ذخیره شد (${Ui.faNum(samples.size / 24000.0, 1)} ثانیه) — در حال ساخت صدا…" }
                 cloneFromSamples(name, samples, wavFile)
-            } catch (e: Exception) {
-                runOnUiThread { statusLbl.text = "خطا در ضبط: ${e.message}" }
+            } catch (e: Throwable) {
+                val cause = unwrap(e)
+                SilaLog.e(TAG, "record failed", cause)
+                runOnUiThread { statusLbl.text = "خطا در ضبط: ${cause.javaClass.simpleName}: ${cause.message}" }
             }
         }
     }
@@ -162,34 +198,78 @@ class VoicesActivity : Activity() {
         }
         bg.execute {
             try {
+                SilaLog.i(TAG, "clone start: $name variant=$variant precision=$precision samples=${samples.size}")
                 cloneWithOnnx(name, samples)
+                SilaLog.i(TAG, "clone done: $name")
                 runOnUiThread {
                     statusLbl.text = "✓ صدای «$name» ساخته شد"
                     saveMeta(name, promptWav)
                     EngineManager.invalidate()
                     refreshList()
                 }
-            } catch (e: Exception) {
-                runOnUiThread { statusLbl.text = "ساخت صدا ناموفق: ${e.message} (شاید نسخه کامل لازم است)" }
+            } catch (e: Throwable) {
+                val cause = unwrap(e)
+                SilaLog.e(TAG, "clone failed for $name (variant=$variant precision=$precision)", cause)
+                runOnUiThread {
+                    statusLbl.text = "ساخت صدا ناموفق: ${cause.javaClass.simpleName}: ${cause.message} — جزئیات در تنظیمات > اشکال‌زدایی"
+                }
             }
         }
     }
 
-    /** Reflective call into the full-flavor OnnxEngine (absent in the tiny flavor). */
+    /** Unwrap reflection InvocationTargetException so the real cause is shown/logged. */
+    private fun unwrap(t: Throwable): Throwable {
+        var cur = t
+        while (true) {
+            val cause = when (cur) {
+                is java.lang.reflect.InvocationTargetException -> cur.cause
+                is java.util.concurrent.ExecutionException -> cur.cause
+                else -> null
+            } ?: return cur
+            cur = cause
+        }
+    }
+
+    /** Reflective call into the full-flavor OnnxEngine (absent in the tiny flavor).
+     *  Reuses the cached engine when it already is the ONNX one (Lite graphs are
+     *  ~270MB in RAM — loading a second copy can OOM); otherwise frees the cached
+     *  engine first, then creates the ONNX engine. */
     private fun cloneWithOnnx(name: String, samples: FloatArray) {
         val packDir = app.models.onnxDir(app.settings.onnxVariant)
         val cls = Class.forName("app.sila.tts.engine.OnnxEngine")
-        val threads = if (app.settings.threads > 0) app.settings.threads else 2
-        val ctor = try {
+        val outEmb = File(packDir, "voices/$name.emb.bin")
+        val cached = try { EngineManager.engine(this, app.settings, app.models) } catch (_: Throwable) { null }
+        val cachedClone = cached?.javaClass?.methods?.firstOrNull { it.name == "cloneVoice" }
+        if (cached != null && cachedClone != null) {
+            SilaLog.i(TAG, "clone reusing cached ${cached.javaClass.simpleName}")
+            cachedClone.invoke(cached, samples, name, outEmb)
+            return
+        }
+        if (cached != null) EngineManager.invalidate()
+        val hw = Hw.get(applicationContext)
+        val threads = app.settings.resolvedThreads(hw)
+        val tuned = cls.declaredConstructors.firstOrNull { c ->
+            c.parameterCount == 5 &&
+                c.parameterTypes[0] == File::class.java &&
+                c.parameterTypes[1] == String::class.java &&
+                (c.parameterTypes[2] == java.lang.Integer.TYPE || c.parameterTypes[2] == java.lang.Integer::class.java) &&
+                c.parameterTypes[3] == String::class.java &&
+                (c.parameterTypes[4] == java.lang.Boolean.TYPE || c.parameterTypes[4] == java.lang.Boolean::class.java)
+        }
+        val ctor = tuned ?: try {
             cls.getConstructor(File::class.java, String::class.java, java.lang.Integer.TYPE)
         } catch (_: NoSuchMethodException) {
             cls.declaredConstructors.firstOrNull { c ->
                 c.parameterCount == 3 && c.parameterTypes[0] == File::class.java && c.parameterTypes[1] == String::class.java
             }?.apply { isAccessible = true } ?: throw NoSuchMethodException("OnnxEngine(File,String,int) not found")
         }
-        val engine = ctor.newInstance(packDir, app.settings.onnxPrecision, threads)
+        ctor.isAccessible = true
+        val engine = if (tuned != null)
+            ctor.newInstance(packDir, app.settings.onnxPrecision, threads,
+                if (app.settings.epMode == "auto" && !hw.nnapi) "off" else app.settings.epMode, app.settings.cacheGraphs)
+        else
+            ctor.newInstance(packDir, app.settings.onnxPrecision, threads)
         try {
-            val outEmb = File(packDir, "voices/$name.emb.bin")
             val cloneMethod = cls.methods.firstOrNull { it.name == "cloneVoice" }
                 ?: cls.declaredMethods.firstOrNull { it.name == "cloneVoice" }?.apply { isAccessible = true }
                 ?: throw NoSuchMethodException("cloneVoice not found")
@@ -308,8 +388,10 @@ class VoicesActivity : Activity() {
                         WavIo.write(wavFile, samples, 24000)
                         runOnUiThread { statusLbl.text = "فایل خوانده شد (${Ui.faNum(samples.size / 24000.0, 1)} ثانیه) — در حال ساخت صدا…" }
                         cloneFromSamples(name, samples, wavFile)
-                    } catch (e: Exception) {
-                        runOnUiThread { statusLbl.text = "خطا در خواندن/تبدیل صدا: ${e.message}" }
+                    } catch (e: Throwable) {
+                        val cause = unwrap(e)
+                        SilaLog.e(TAG, "audio decode failed", cause)
+                        runOnUiThread { statusLbl.text = "خطا در خواندن/تبدیل صدا: ${cause.javaClass.simpleName}: ${cause.message}" }
                     }
                 }
             }
@@ -326,8 +408,10 @@ class VoicesActivity : Activity() {
                             statusLbl.text = "✓ صدای فونون «$name» وارد شد"
                             refreshList()
                         }
-                    } catch (e: Exception) {
-                        runOnUiThread { statusLbl.text = "وارد کردن صدا ناموفق: ${e.message}" }
+                    } catch (e: Throwable) {
+                        val cause = unwrap(e)
+                        SilaLog.e(TAG, "phonon voice import failed", cause)
+                        runOnUiThread { statusLbl.text = "وارد کردن صدا ناموفق: ${cause.javaClass.simpleName}: ${cause.message}" }
                     }
                 }
             }
@@ -335,6 +419,7 @@ class VoicesActivity : Activity() {
     }
 
     companion object {
+        private const val TAG = "SilaClone"
         private const val REQ_MIC = 2001
         private const val REQ_AUDIO = 2002
         private const val REQ_SAFETENSORS = 2003

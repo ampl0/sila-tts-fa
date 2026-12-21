@@ -103,6 +103,7 @@ python3 tools/make_model_packs.py --src-miniphonon … --src-minionnx … --out 
 - [تست‌ها و نتایج اندازه‌گیری](docs/TESTING.md)
 - [دام‌های تکراری و درس‌ها (چرا باگ‌های واقعی از تست رد شدند)](docs/PITFALLS-AND-LESSONS.md)
 - [عملکرد روی گوشی](docs/DEVICE-PERFORMANCE.md)
+- [بهینه‌سازی سرعت و شتاب سخت‌افزاری (CPU/GPU/NPU، سامسونگ/شیائومی)](docs/PERFORMANCE.md)
 - [مجوزها و انتساب](NOTICE.md)
 
 ## مجوزها

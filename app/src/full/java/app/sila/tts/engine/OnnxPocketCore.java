@@ -5,6 +5,7 @@ import ai.onnxruntime.OrtEnvironment;
 import ai.onnxruntime.OrtException;
 import ai.onnxruntime.OrtSession;
 import ai.onnxruntime.TensorInfo;
+import ai.onnxruntime.providers.NNAPIFlags;
 
 import java.io.File;
 import java.io.IOException;
@@ -54,8 +55,42 @@ public final class OnnxPocketCore implements AutoCloseable {
     private static final float EOS_THRESHOLD = -2.0f;
     private static final int MIN_FRAMES_BEFORE_EOS = 6;
 
+    /** Graph roles: EP choice differs per role (NNAPI hates tiny dynamic-shape graphs). */
+    public enum Role { TEXT, LM, FLOW, DECODER, ENCODER }
+
+    /** Pluggable log sink so the Android side can route tuning messages to SilaLog. */
+    public interface Logger { void log(String message); }
+
+    /**
+     * Runtime tuning knobs (all optional, all safe defaults):
+     *  - threads: ORT intra-op pool size (use HwProfile.recommendedThreads on Android),
+     *  - epMode: "off" (CPU), "auto" (NNAPI for the fixed-shape encoder only),
+     *            "nnapi" (encoder+decoder), "nnapi_all" (every graph), "xnnpack",
+     *  - cacheDir/cacheKey: on-disk ORT optimized-graph cache (skips graph fusion on
+     *    later launches; ~100-400 ms saved per graph on phones),
+     *  - allowSpinning: ORT's default busy-wait between parallel ops. Off = cooler
+     *    and better battery, tiny latency cost.
+     */
+    public static final class Config {
+        public int threads = 2;
+        public String epMode = "off";
+        public java.io.File cacheDir;
+        public String cacheKey = "";
+        public boolean allowSpinning = false;
+        public boolean verbose = false;
+        public Logger logger;
+
+        public static Config withThreads(int threads) {
+            Config c = new Config();
+            c.threads = Math.max(1, threads);
+            return c;
+        }
+    }
+
     private final OrtEnvironment env = OrtEnvironment.getEnvironment();
-    private final OrtSession.SessionOptions opts;
+    private final Config cfg;
+    private final java.util.List<OrtSession.SessionOptions> optsToClose = new ArrayList<>();
+    private final Map<String, String> backendByRole = new java.util.LinkedHashMap<>();
     private OrtSession textConditioner, flowLmKv, flowNet, mimiDecoder, mimiEncoder;
 
     private final int condDim;
@@ -73,9 +108,13 @@ public final class OnnxPocketCore implements AutoCloseable {
     private long[] voiceSnapShape;
 
     public OnnxPocketCore(File packDir, File precisionDir, int threads) throws OrtException, IOException {
-        opts = new OrtSession.SessionOptions();
-        opts.setIntraOpNumThreads(Math.max(1, threads));
-        opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+        this(packDir, precisionDir, Config.withThreads(threads));
+    }
+
+    public OnnxPocketCore(File packDir, File precisionDir, Config config) throws OrtException, IOException {
+        cfg = config == null ? Config.withThreads(2) : config;
+        log("tuning: threads=" + cfg.threads + " ep=" + cfg.epMode + " spinning=" + cfg.allowSpinning
+                + " cache=" + (cfg.cacheDir == null ? "off" : cfg.cacheKey));
 
         float[][] loaded = loadConstants(new File(packDir, "tts_constants.bin")); // [bosEmb,embMean,embStd,bosBeforeVoice,speakerProj] partial
         System.arraycopy(loaded[0], 0, bosEmb, 0, LDIM);
@@ -85,12 +124,13 @@ public final class OnnxPocketCore implements AutoCloseable {
         speakerProj = loaded[4];
         condDim = bosBeforeVoice.length;
 
-        textConditioner = env.createSession(new File(precisionDir, "text_conditioner.onnx").getAbsolutePath(), opts);
-        flowLmKv = env.createSession(new File(precisionDir, "flow_lm_kv.onnx").getAbsolutePath(), opts);
-        flowNet = env.createSession(new File(precisionDir, "flow_net.onnx").getAbsolutePath(), opts);
-        mimiDecoder = env.createSession(new File(precisionDir, "mimi_decoder.onnx").getAbsolutePath(), opts);
+        textConditioner = createSession(new File(precisionDir, "text_conditioner.onnx"), Role.TEXT);
+        flowLmKv = createSession(new File(precisionDir, "flow_lm_kv.onnx"), Role.LM);
+        flowNet = createSession(new File(precisionDir, "flow_net.onnx"), Role.FLOW);
+        mimiDecoder = createSession(new File(precisionDir, "mimi_decoder.onnx"), Role.DECODER);
         File enc = new File(precisionDir, "mimi_encoder.onnx");
-        if (enc.isFile()) mimiEncoder = env.createSession(enc.getAbsolutePath(), opts);
+        if (enc.isFile()) mimiEncoder = createSession(enc, Role.ENCODER);
+        log("backends: " + backendSummary());
 
         // KV shape from graph: past_keys [L,1,past,H,D]
         long[] kvShape = shapeOf(flowLmKv.getInputInfo().get("past_keys"));
@@ -100,6 +140,124 @@ public final class OnnxPocketCore implements AutoCloseable {
         // hidden dim from flow_net input "c" [1,HID]
         hiddenDim = (int) shapeOf(flowNet.getInputInfo().get("c"))[1];
         lsdFlow = flowNet.getInputInfo().containsKey("t");
+    }
+
+    private void log(String msg) {
+        if (cfg.logger != null) cfg.logger.log("SilaOnnxTune: " + msg);
+        else if (cfg.verbose) System.out.println("[ort] " + msg);
+    }
+
+    /** "CPU(4t)" / "NNAPI+CPU(4t)" / "XNNPACK(4t)" per graph, for the UI + benchmarks. */
+    public String backendSummary() {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : backendByRole.entrySet()) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        return sb.toString();
+    }
+
+    public String epMode() { return cfg.epMode; }
+
+    /**
+     * Build SessionOptions for one graph role.
+     *
+     * NNAPI note (why not "everything on the NPU"): NNAPI compiles a subgraph per
+     * input shape. flow_lm_kv runs once per 80 ms audio frame with a growing KV
+     * cache and flow_net runs on tiny [1,64]/[1,32] tensors — both would trigger
+     * constant recompilation and be slower than CPU. The encoder is fixed
+     * [1,1,96000] and the decoder has one shape per sentence, so those are the
+     * graphs that actually benefit from NPU/GPU delegation.
+     */
+    private OrtSession createSession(File model, Role role) throws OrtException, IOException {
+        if (!model.isFile()) throw new IOException("missing graph: " + model.getName());
+        String mode = cfg.epMode == null ? "off" : cfg.epMode;
+        boolean tryNnapi = false, tryXnnpack = false;
+        switch (mode) {
+            case "nnapi_all": tryNnapi = true; break;
+            case "nnapi": tryNnapi = role == Role.ENCODER || role == Role.DECODER; break;
+            case "xnnpack": tryXnnpack = true; break;
+            case "auto": tryNnapi = role == Role.ENCODER; break;
+            default: break;
+        }
+
+        OrtSession.SessionOptions opts = baseOptions(role, tryNnapi || tryXnnpack ? null : model);
+        String backend = "CPU(" + cfg.threads + "t)";
+        if (tryNnapi) {
+            try {
+                java.util.EnumSet<NNAPIFlags> flags = java.util.EnumSet.of(NNAPIFlags.USE_FP16);
+                opts.addNnapi(flags);
+                backend = "NNAPI+CPU(" + cfg.threads + "t)";
+            } catch (Throwable t) {
+                log("NNAPI unavailable for " + role + ": " + t.getMessage());
+            }
+        } else if (tryXnnpack) {
+            try {
+                Map<String, String> o = new HashMap<>();
+                o.put("intra_op_num_threads", String.valueOf(cfg.threads));
+                opts.addXnnpack(o);
+                backend = "XNNPACK(" + cfg.threads + "t)";
+            } catch (Throwable t) {
+                log("XNNPACK unavailable for " + role + ": " + t.getMessage());
+            }
+        }
+        try {
+            OrtSession s = env.createSession(model.getAbsolutePath(), opts);
+            optsToClose.add(opts);
+            backendByRole.put(role.name(), backend);
+            return s;
+        } catch (Throwable t) {
+            // A registered-but-unsupported EP fails at session creation (common for
+            // INT8 graphs on NNAPI). Retry cleanly on the CPU path instead of
+            // surfacing "engine failed" to the user.
+            log("session " + model.getName() + " failed with " + backend + ": " + t.getMessage() + " -> CPU retry");
+            try { opts.close(); } catch (Throwable ignored) { }
+            OrtSession.SessionOptions cpu = baseOptions(role, model);
+            OrtSession s = env.createSession(model.getAbsolutePath(), cpu);
+            optsToClose.add(cpu);
+            backendByRole.put(role.name(), "CPU(" + cfg.threads + "t)");
+            return s;
+        }
+    }
+
+    private OrtSession.SessionOptions baseOptions(Role role, File cacheFor) throws OrtException {
+        OrtSession.SessionOptions o = new OrtSession.SessionOptions();
+        o.setIntraOpNumThreads(Math.max(1, cfg.threads));
+        o.setInterOpNumThreads(1);
+        o.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL);
+        o.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+        o.setMemoryPatternOptimization(true);
+        o.setCPUArenaAllocator(true);
+        try {
+            // No busy-wait: measurably cooler on phones, and these graphs are
+            // latency-bound (single sequential frame) rather than throughput-bound.
+            o.addConfigEntry("session.intra_op.allow_spinning", cfg.allowSpinning ? "1" : "0");
+        } catch (Throwable ignored) { }
+        if (cacheFor != null && cfg.cacheDir != null && !cfg.cacheKey.isEmpty()) {
+            try {
+                if (!cfg.cacheDir.isDirectory() && !cfg.cacheDir.mkdirs()) throw new IOException("mkdirs");
+                File cache = new File(cfg.cacheDir, cfg.cacheKey + "-" + role.name().toLowerCase() + ".onnx");
+                // Invalidate when the source graph is newer than the cache.
+                if (cache.isFile() && cache.lastModified() < cacheFor.lastModified()) cache.delete();
+                o.setOptimizedModelFilePath(cache.getAbsolutePath());
+            } catch (Throwable t) {
+                log("graph cache disabled for " + role + ": " + t.getMessage());
+            }
+        }
+        return o;
+    }
+
+    /** Run one tiny inference per graph so ORT allocates arenas before the first real sentence. */
+    public void warmup() {
+        try {
+            runTextConditioner(new long[]{0L, 1L, 2L, 3L});
+        } catch (Throwable t) { log("warmup text skipped: " + t.getMessage()); }
+        try {
+            if (lsdFlow) {
+                float[] c = new float[hiddenDim];
+                runFlowStep(c, new float[LDIM]);
+            }
+        } catch (Throwable t) { log("warmup flow skipped: " + t.getMessage()); }
     }
 
     private static long[] shapeOf(ai.onnxruntime.NodeInfo info) throws OrtException {
@@ -326,6 +484,9 @@ public final class OnnxPocketCore implements AutoCloseable {
         if (flowNet != null) flowNet.close();
         if (mimiDecoder != null) mimiDecoder.close();
         if (mimiEncoder != null) mimiEncoder.close();
-        opts.close();
+        for (OrtSession.SessionOptions o : optsToClose) {
+            try { o.close(); } catch (Throwable ignored) { }
+        }
+        optsToClose.clear();
     }
 }

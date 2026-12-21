@@ -132,6 +132,14 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.btnVoices).setOnClickListener { startActivity(Intent(this, VoicesActivity::class.java)) }
         findViewById<Button>(R.id.btnLexicon).setOnClickListener { startActivity(Intent(this, LexiconActivity::class.java)) }
         findViewById<Button>(R.id.btnSettings).setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
+        findViewById<Button>(R.id.btnSystemTts).setOnClickListener {
+            if (!app.settings.featureSystemTts) {
+                app.settings.featureSystemTts = true
+                Ui.setSystemTtsComponentEnabled(this, true)
+                SilaLog.i(TAG, "system TTS component enabled from main button")
+            }
+            Ui.openSystemTtsSettings(this)
+        }
         findViewById<Button>(R.id.btnServer).setOnClickListener {
             if (app.settings.serverEnabled || ServerState.running) {
                 startActivity(Intent(this, SettingsActivity::class.java).putExtra("focus_server", true))
@@ -241,6 +249,11 @@ class MainActivity : Activity() {
                 val out = File(app.models.historyDir, "sila-$stamp.wav")
                 val result = pipe.synthesizeToWav(text, currentVoice(), speedValue(), out) { idx, total, _ ->
                     ui { progress.progress = if (total > 0) idx * 100 / total else 0; statusText.text = "جمله $idx از $total" }
+                }
+                if (pipe.stopped) {
+                    out.delete()
+                    ui { statusText.text = "ذخیره متوقف شد (فایل ناقص حذف شد)" }
+                    return@execute
                 }
                 if (app.settings.featureHistory) addHistory(out.name, text.take(80), result.audioSec)
                 ui {

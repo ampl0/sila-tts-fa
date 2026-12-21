@@ -10,6 +10,8 @@ import android.os.Bundle
 import android.widget.*
 import app.sila.tts.debug.SilaLog
 import app.sila.tts.engine.EngineManager
+import app.sila.tts.engine.Hw
+import app.sila.tts.engine.SynthPipeline
 import app.sila.tts.server.ServerState
 import app.sila.tts.service.ServerService
 import app.sila.tts.ui.Ui
@@ -68,6 +70,42 @@ class SettingsActivity : Activity() {
         })
         root.addView(featCard)
 
+        // ---- Performance & hardware (CPU big cores / NPU via NNAPI / graph cache) ----
+        root.addView(Ui.title(this, "کارایی و سخت‌افزار"))
+        val hwInfo = Hw.get(this)
+        val hwCard = Ui.card(this)
+        hwCard.addView(Ui.body(this, hwInfo.summaryFa(), 12, Ui.MUTED))
+        hwCard.addView(Ui.body(this, "پروفایل:", 14))
+        val profLabels = listOf("خودکار", "حداکثر سرعت", "کم‌مصرف/خنک")
+        val profValues = listOf("auto", "speed", "eco")
+        hwCard.addView(Ui.chipRow(this, profLabels, profValues.indexOf(app.settings.perfProfile).coerceAtLeast(0)) { idx ->
+            app.settings.perfProfile = profValues[idx]
+            EngineManager.invalidate()
+            Ui.toast(this, "پروفایل: ${profLabels[idx]} — مدل دوباره بارگیری می‌شود")
+            recreate()
+        })
+        hwCard.addView(Ui.body(this, "شتاب‌دهنده (NPU/GPU روی اسنپدراگون و اگزینوس با NNAPI):", 14))
+        val epLabels = listOf("خودکار", "فقط CPU", "NNAPI", "NNAPI همه", "XNNPACK")
+        val epValues = listOf("auto", "off", "nnapi", "nnapi_all", "xnnpack")
+        fun pickEp(idx: Int) {
+            app.settings.epMode = epValues[idx]
+            EngineManager.invalidate()
+            Ui.toast(this, "شتاب‌دهنده: ${epLabels[idx]} — برای ONNX؛ در صورت پشتیبانی‌نشدن خودکار به CPU برمی‌گردد")
+            recreate()
+        }
+        hwCard.addView(Ui.chipRow(this, epLabels.subList(0, 3), epValues.indexOf(app.settings.epMode).let { if (it in 0..2) it else -1 }) { idx -> pickEp(idx) })
+        hwCard.addView(Ui.chipRow(this, epLabels.subList(3, 5), epValues.indexOf(app.settings.epMode).let { if (it in 3..4) it - 3 else -1 }) { idx -> pickEp(idx + 3) })
+        hwCard.addView(Ui.body(this, "خودکار = NNAPI فقط برای انکودر (شکل ثابت) و CPU بهینه برای گراف‌های تکراری. اگر دستگاه پشتیبانی نکند، بی‌صدا روی CPU اجرا می‌شود.", 12, Ui.MUTED))
+        hwCard.addView(Ui.switchRow(this, "کش گراف بهینه‌شده ONNX", "گراف‌های فیوزشده روی حافظه ذخیره می‌شوند؛ بارگیری دفعات بعد سریع‌تر است (مینی ~۲۰، لایت تا ~۱۵۰ مگابایت).", app.settings.cacheGraphs) { on ->
+            app.settings.cacheGraphs = on
+            EngineManager.invalidate()
+        })
+        val benchLbl = Ui.body(this, "برای مقایسه پروفایل‌ها/شتاب‌دهنده‌ها، تست سرعت را بزنید (یک جمله کوتاه، دو بار).", 12, Ui.MUTED)
+        val benchBtn = Ui.button(this, "⏱ تست سرعت (RTF)") { runBenchmark(benchLbl) }
+        hwCard.addView(benchBtn)
+        hwCard.addView(benchLbl)
+        root.addView(hwCard)
+
         // ---- Engine ----
         root.addView(Ui.title(this, "موتور گفتار"))
         val engineCard = Ui.card(this)
@@ -82,15 +120,17 @@ class SettingsActivity : Activity() {
             recreate()
         })
         engineCard.addView(Ui.body(this, "تعداد نُخ پردازش (سرعت در برابر داغ‌شدن):", 14))
-        val threadLabels = listOf("خودکار (۲)", "۱", "۲", "۴")
-        val threadValues = listOf(0, 1, 2, 4)
-        val threadIdx = threadValues.indexOf(app.settings.threads).let { if (it < 0) 0 else it }
-        engineCard.addView(Ui.chipRow(this, threadLabels, threadIdx) { idx ->
+        val autoThreads = app.settings.resolvedThreads(hwInfo)
+        val threadLabels = listOf("خودکار ($autoThreads)", "۱", "۲", "۳", "۴", "۶")
+        val threadValues = listOf(0, 1, 2, 3, 4, 6)
+        fun pickThreads(idx: Int) {
             app.settings.threads = threadValues[idx]
             EngineManager.invalidate()
-            Ui.toast(this, "تعداد نُخ: ${threadLabels[idx]} (برای اعمال، مدل باید دوباره بارگیری شود)")
+            Ui.toast(this, "تعداد نُخ: ${threadLabels[idx]} (مدل دوباره بارگیری می‌شود)")
             recreate()
-        })
+        }
+        engineCard.addView(Ui.chipRow(this, threadLabels.subList(0, 3), threadValues.indexOf(app.settings.threads).let { if (it in 0..2) it else -1 }) { idx -> pickThreads(idx) })
+        engineCard.addView(Ui.chipRow(this, threadLabels.subList(3, 6), threadValues.indexOf(app.settings.threads).let { if (it in 3..5) it - 3 else -1 }) { idx -> pickThreads(idx + 3) })
         engineCard.addView(Ui.body(this, "دقت ONNX:", 14))
         val precLabels = listOf("INT8", "INT4", "FP32")
         val precValues = listOf("int8", "int4", "fp32")
@@ -321,14 +361,39 @@ class SettingsActivity : Activity() {
             .show()
     }
 
-    private fun openTtsSettings() {
-        val candidates = listOf(
-            Intent("android.settings.TTS_SETTINGS"),
-            Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS),
-        )
-        for (i in candidates) {
-            try { startActivity(i); return } catch (_: Exception) { }
+    private fun runBenchmark(out: TextView) {
+        out.text = "در حال اجرای تست سرعت…"
+        bg.execute {
+            val hw = Hw.get(this)
+            val text = "سلام، این یک آزمایش سرعت گفتار فارسی است."
+            val msg = try {
+                EngineManager.invalidate()
+                val pipe = SynthPipeline(this, app.settings, app.models, app.lexicon)
+                val first = pipe.synthesizeToMemory(text, null, 1f).second
+                val second = pipe.synthesizeToMemory(text, null, 1f).second
+                val eng = EngineManager.engine(this, app.settings, app.models)
+                val backends = try {
+                    eng?.javaClass?.methods?.firstOrNull { it.name == "backendSummary" }?.invoke(eng) as? String ?: ""
+                } catch (_: Throwable) { "" }
+                val threads = app.settings.resolvedThreads(hw)
+                "موتور: ${second.engineId} • نخ: $threads • شتاب‌دهنده: ${app.settings.epMode}\n" +
+                    (if (backends.isNotBlank()) "گراف‌ها: $backends\n" else "") +
+                    "بار اول (با بارگیری مدل): ${"%.2f".format(first.wallSec)} ثانیه\n" +
+                    "اجرای دوم: RTF=${"%.2f".format(second.rtf)} — ${"%.2f".format(second.wallSec)} ثانیه برای ${"%.2f".format(second.audioSec)} ثانیه صدا\n" +
+                    "تأخیر اولین صدا: ${second.firstAudioMs} میلی‌ثانیه"
+            } catch (t: Throwable) {
+                SilaLog.e("SilaBench", "benchmark failed", t)
+                "تست ناموفق: ${t.javaClass.simpleName}: ${t.message} (مدل نصب است؟)"
+            }
+            SilaLog.i("SilaBench", msg)
+            runOnUiThread {
+                out.text = msg
+                Ui.toast(this, "تست سرعت تمام شد")
+            }
         }
-        Ui.toast(this, "تنظیمات گفتار سیستم یافت نشد — تنظیمات اندروید > دسترسی‌پذیری > خروجی صدا")
+    }
+
+    private fun openTtsSettings() {
+        Ui.openSystemTtsSettings(this)
     }
 }
