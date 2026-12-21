@@ -69,7 +69,7 @@ public final class SentenceSplitter {
     }
 
     private static List<String> recurse(String piece, TokenCounter count, int maxTokens) {
-        if (count.count(piece) <= maxTokens) return new ArrayList<>(List.of(piece));
+        if (count.count(piece) <= maxTokens) return new ArrayList<>(java.util.Collections.singletonList(piece));
         for (Pattern pattern : new Pattern[]{HARD_BREAK, SOFT_BREAK}) {
             List<String> parts = new ArrayList<>();
             for (String p : pattern.split(piece)) { String t = p.trim(); if (!t.isEmpty()) parts.add(t); }

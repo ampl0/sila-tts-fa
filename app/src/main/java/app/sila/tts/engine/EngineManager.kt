@@ -2,6 +2,7 @@ package app.sila.tts.engine
 
 import android.content.Context
 import app.sila.tts.Settings
+import app.sila.tts.debug.SilaLog
 import app.sila.tts.model.ModelManager
 import java.io.File
 
@@ -48,6 +49,7 @@ object EngineManager {
             PhononEngine.load(models.phononDir, settings.threads)
         } catch (t: Throwable) {
             android.util.Log.e("SilaEngine", "phonon load failed", t)
+            SilaLog.e("SilaEngine", "phonon load failed", t)
             null
         }
     }
@@ -63,6 +65,7 @@ object EngineManager {
             ctor.newInstance(models.onnxDir(variant), precision, threads) as TtsEngine
         } catch (t: Throwable) {
             android.util.Log.e("SilaEngine", "onnx load failed (full flavor required)", t)
+            SilaLog.e("SilaEngine", "onnx load failed (full flavor required)", t)
             null
         }
     }

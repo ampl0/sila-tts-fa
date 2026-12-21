@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.widget.*
+import app.sila.tts.debug.SilaLog
 import app.sila.tts.engine.EngineManager
 import app.sila.tts.server.ServerState
 import app.sila.tts.service.ServerService
@@ -208,6 +209,41 @@ class SettingsActivity : Activity() {
         })
         root.addView(serverCard)
 
+
+        // ---- Debug log (internal logcat) ----
+        root.addView(Ui.title(this, "اشکال‌زدایی و لاگ داخلی"))
+        val debugCard = Ui.card(this)
+        debugCard.addView(Ui.body(this, "همه خطاها و کرش‌ها با جزئیات اینجا ثبت می‌شوند (حافظه حلقه‌ای + فایل files/logs/sila.log). هنگام گزارش مشکل، لاگ را کپی یا به‌صورت فایل ارسال کنید.", 12, Ui.MUTED))
+        val dbgRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        dbgRow1.addView(Ui.button(this, "مشاهده لاگ داخلی") { showLogDialog() })
+        dbgRow1.addView(Ui.button(this, "کپی لاگ") {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("sila-log", SilaLog.snapshot()))
+            Ui.toast(this, "لاگ کپی شد (${Ui.faInt(SilaLog.snapshot().lines().size)} خط)")
+        })
+        debugCard.addView(dbgRow1)
+        val dbgRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        dbgRow2.addView(Ui.button(this, "اشتراک فایل لاگ") {
+            val f = SilaLog.file()
+            if (f != null && f.isFile) {
+                val uri = Uri.parse("content://${packageName}.share/${f.name}")
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "لاگ سیلا (SilaTTS)")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                try { startActivity(Intent.createChooser(intent, "اشتراک لاگ سیلا")) }
+                catch (e: Exception) { Ui.toast(this, "اشتراک ممکن نیست: ${e.message}") }
+            } else Ui.toast(this, "فایل لاگی نیست")
+        })
+        dbgRow2.addView(Ui.button(this, "پاک کردن لاگ") {
+            SilaLog.clear()
+            Ui.toast(this, "لاگ پاک شد")
+        })
+        debugCard.addView(dbgRow2)
+        root.addView(debugCard)
+
         // ---- About / models ----
         root.addView(Ui.title(this, "مدل و مجوزها"))
         val aboutCard = Ui.card(this)
@@ -265,6 +301,24 @@ class SettingsActivity : Activity() {
             append("\nصداهای ONNX: ${m.onnxVoices("mini").size + m.onnxVoices("lite").size} عدد")
             append("\nبانک واژه: ${Ui.faInt(app.lexicon.size())} واژه")
         }
+    }
+
+    private fun showLogDialog() {
+        val text = TextView(this).apply {
+            this.text = SilaLog.snapshot()
+            textSize = 10f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(Ui.INK)
+            setPadding(Ui.dp(context, 12), Ui.dp(context, 10), Ui.dp(context, 12), Ui.dp(context, 10))
+            setTextIsSelectable(true)
+        }
+        val scroll = ScrollView(this)
+        scroll.addView(text)
+        AlertDialog.Builder(this)
+            .setTitle("لاگ داخلی سیلا (آخرین خطوط)")
+            .setView(scroll)
+            .setNegativeButton("بستن", null)
+            .show()
     }
 
     private fun openTtsSettings() {

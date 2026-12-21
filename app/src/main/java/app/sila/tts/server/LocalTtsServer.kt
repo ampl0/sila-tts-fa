@@ -3,6 +3,7 @@ package app.sila.tts.server
 import android.content.Context
 import android.util.Log
 import app.sila.tts.SilaApp
+import app.sila.tts.debug.SilaLog
 import app.sila.tts.audio.WavIo
 import app.sila.tts.engine.EngineManager
 import app.sila.tts.engine.SynthPipeline
@@ -67,6 +68,7 @@ class LocalTtsServer(private val context: Context) {
                 ServerState.running = true
                 ServerState.lastError = ""
                 Log.i(TAG, "listening on ${ServerState.url}")
+                SilaLog.i(TAG, "listening on ${ServerState.url}")
                 while (running.get()) {
                     try {
                         val client = ss.accept()
@@ -77,6 +79,7 @@ class LocalTtsServer(private val context: Context) {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "server failed", e)
+                SilaLog.e(TAG, "server failed to start", e)
                 ServerState.lastError = e.message ?: "server error"
                 running.set(false)
             } finally {
@@ -195,6 +198,7 @@ class LocalTtsServer(private val context: Context) {
             json(503, JSONObject().put("error", "no model installed").toString())
         } catch (e: Exception) {
             Log.e(TAG, "route error", e)
+            SilaLog.e(TAG, "route error: ${req.method} ${req.path}", e)
             json(500, JSONObject().put("error", e.message ?: "error").toString())
         }
     }

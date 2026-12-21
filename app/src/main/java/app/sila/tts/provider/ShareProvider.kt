@@ -19,6 +19,7 @@ class ShareProvider : ContentProvider() {
         return listOf(
             File(ctx.filesDir, "history"),
             File(ctx.filesDir, "voices-custom"),
+            File(ctx.filesDir, "logs"),
             ctx.cacheDir,
         )
     }
@@ -44,6 +45,7 @@ class ShareProvider : ContentProvider() {
             n.endsWith(".mp3") -> "audio/mpeg"
             n.endsWith(".m4a") -> "audio/mp4"
             n.endsWith(".csv") -> "text/csv"
+            n.endsWith(".log") -> "text/plain"
             else -> "application/octet-stream"
         }
     }

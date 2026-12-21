@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.*
 import app.sila.tts.audio.WavIo
+import app.sila.tts.debug.SilaLog
 import app.sila.tts.engine.ChunkSink
 import app.sila.tts.engine.EngineManager
 import app.sila.tts.engine.SynthPipeline
@@ -206,7 +207,8 @@ class MainActivity : Activity() {
             } catch (e: SynthPipeline.SynthError.EmptyText) {
                 ui { statusText.text = "متن پس از آماده‌سازی خالی شد" }
             } catch (e: Exception) {
-                ui { statusText.text = "خطا: ${e.message}" }
+                SilaLog.e(TAG, "speak failed", e)
+                ui { statusText.text = "خطا: ${e.message} — جزئیات در تنظیمات > اشکال‌زدایی" }
             } finally {
                 try { localTrack?.stop() } catch (_: Exception) { }
                 try { localTrack?.release() } catch (_: Exception) { }
@@ -249,6 +251,7 @@ class MainActivity : Activity() {
             } catch (e: SynthPipeline.SynthError.NoModel) {
                 ui { statusText.text = "مدلی نصب نشده است" }
             } catch (e: Exception) {
+                SilaLog.e(TAG, "save WAV failed", e)
                 ui { statusText.text = "خطا در ذخیره: ${e.message}" }
             } finally {
                 setBusy(false, statusText.text.toString())
@@ -436,6 +439,7 @@ class MainActivity : Activity() {
                     refreshModelUi(); refreshVoices()
                 }
             } catch (e: Exception) {
+                SilaLog.e(TAG, "download failed", e)
                 ui { dlStatus.text = "خطای دانلود: ${e.message}" }
             }
         }
@@ -516,6 +520,7 @@ class MainActivity : Activity() {
                     refreshModelUi(); refreshVoices()
                 }
             } catch (e: Exception) {
+                SilaLog.e(TAG, "import failed", e)
                 ui { dlStatus.text = "خطا در وارد کردن: ${e.message}" }
             }
         }
@@ -638,6 +643,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private const val TAG = "SilaMain"
         private const val REQ_IMPORT_TREE = 1001
         private const val REQ_IMPORT_ZIP = 1002
     }

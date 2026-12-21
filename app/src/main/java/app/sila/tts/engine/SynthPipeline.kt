@@ -2,6 +2,7 @@ package app.sila.tts.engine
 
 import android.content.Context
 import app.sila.tts.Settings
+import app.sila.tts.debug.SilaLog
 import app.sila.tts.audio.AudioDsp
 import app.sila.tts.audio.WavIo
 import app.sila.tts.model.ModelManager
@@ -170,6 +171,7 @@ class SynthPipeline(
                     }
                 }
             } catch (t: Throwable) {
+                SilaLog.e("SilaPipeline", "engine failed on piece ${idx + 1}: ${piece.take(60)}", t)
                 throw SynthError.EngineFailed(t)
             }
             val pieceTtfa = (System.nanoTime() - t0) / 1_000_000

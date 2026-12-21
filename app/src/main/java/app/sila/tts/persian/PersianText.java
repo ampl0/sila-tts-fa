@@ -16,11 +16,11 @@ import java.util.regex.Pattern;
  */
 public final class PersianText {
 
-    public static final String ZWNJ = "‌";
+    public static final String ZWNJ = "\u200C";
     private static final String L = PersianTables.PERSIAN_LETTERS;
     private static final String PUNCT = PersianTables.KEPT_PUNCT;
-    private static final Pattern DIACRITICS = Pattern.compile("[ً-ٰٕۖ-ۭٖ-ٟ]");
-    private static final Pattern INVISIBLES = Pattern.compile("[​‍‎‏‪-‮⁦-⁩﻿­]");
+    private static final Pattern DIACRITICS = Pattern.compile("[\u064B-\u0655\u0670\u06D6-\u06ED\u0656-\u065F]");
+    private static final Pattern INVISIBLES = Pattern.compile("[\u200B\u200D\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00AD]");
     private static final Pattern ZWNJ_RUN = Pattern.compile(ZWNJ + "+");
     private static final Pattern SPACE_ZWNJ = Pattern.compile("\\s*" + ZWNJ + "\\s*");
     private static final Pattern BAD_ZWNJ = Pattern.compile("(?<![" + L + "])" + ZWNJ + "|" + ZWNJ + "(?![" + L + "])");
@@ -108,11 +108,16 @@ public final class PersianText {
     public static String numbersToWords(String text) {
         text = THOUSANDS.matcher(text).replaceAll("");
         Matcher m = NUMBER.matcher(text);
+        // NOTE: manual append — Matcher.appendReplacement/appendTail(StringBuilder)
+        // are Java 9+ and missing on older Android (NoSuchMethodError at runtime).
         StringBuilder b = new StringBuilder();
+        int last = 0;
         while (m.find()) {
-            m.appendReplacement(b, Matcher.quoteReplacement(numberTokenToWords(m.group(1), m.group(2))));
+            b.append(text, last, m.start());
+            b.append(numberTokenToWords(m.group(1), m.group(2)));
+            last = m.end();
         }
-        m.appendTail(b);
+        b.append(text, last, text.length());
         return b.toString();
     }
 
@@ -139,10 +144,13 @@ public final class PersianText {
         text = ZWNJ_RUN.matcher(text).replaceAll(ZWNJ);
         Matcher zm = SPACE_ZWNJ.matcher(text);
         StringBuilder zb = new StringBuilder();
+        int zlast = 0;
         while (zm.find()) {
-            zm.appendReplacement(zb, Matcher.quoteReplacement(zm.group().contains(" ") ? " " : ZWNJ));
+            zb.append(text, zlast, zm.start());
+            zb.append(zm.group().contains(" ") ? " " : ZWNJ);
+            zlast = zm.end();
         }
-        zm.appendTail(zb);
+        zb.append(text, zlast, text.length());
         text = BAD_ZWNJ.matcher(zb.toString()).replaceAll("");
         text = SPACE_BEFORE_PUNCT.matcher(text).replaceAll("$1");
         text = DUP_PUNCT.matcher(text).replaceAll("$1");

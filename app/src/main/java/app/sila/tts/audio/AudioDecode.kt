@@ -1,5 +1,6 @@
 package app.sila.tts.audio
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -20,7 +21,9 @@ object AudioDecode {
 
     const val RATE = 24000
 
-    /** Blocking record (call off the main thread) for [seconds]; returns float samples. */
+    /** Blocking record (call off the main thread) for [seconds]; returns float samples.
+     *  Caller must hold RECORD_AUDIO (VoicesActivity checks before calling). */
+    @SuppressLint("MissingPermission")
     fun record(seconds: Float, cancel: () -> Boolean = { false }): FloatArray {
         val minBuf = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT)
         val rec = AudioRecord(

@@ -1,6 +1,7 @@
 package app.sila.tts
 
 import android.app.Application
+import app.sila.tts.debug.SilaLog
 import app.sila.tts.engine.SynthPipeline
 import app.sila.tts.model.ModelManager
 import app.sila.tts.persian.Lexicon
@@ -23,11 +24,14 @@ class SilaApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        SilaLog.init(filesDir)
+        SilaLog.installCrashHandler()
         settings = Settings(this)
         models = ModelManager(this)
         lexicon = Lexicon()
         loadLexiconFromDiskOrSeed()
         pipeline = SynthPipeline(this, settings, models, lexicon)
+        SilaLog.i("SilaApp", "started (engine=${settings.engine})")
     }
 
     private fun loadLexiconFromDiskOrSeed() {

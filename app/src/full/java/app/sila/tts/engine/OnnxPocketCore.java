@@ -173,7 +173,7 @@ public final class OnnxPocketCore implements AutoCloseable {
 
     private float[] runTextConditioner(long[] tokenIds) throws OrtException {
         try (OnnxTensor ids = OnnxTensor.createTensor(env, LongBuffer.wrap(tokenIds), new long[]{1, tokenIds.length});
-             OrtSession.Result r = textConditioner.run(Map.of("token_ids", ids))) {
+             OrtSession.Result r = textConditioner.run(java.util.Collections.singletonMap("token_ids", ids))) {
             return floatArray((OnnxTensor) r.get(0));
         }
     }
@@ -209,7 +209,7 @@ public final class OnnxPocketCore implements AutoCloseable {
 
     private float[] runMimiDecoder(float[] latentsFlat, int frames) throws OrtException {
         try (OnnxTensor lt = OnnxTensor.createTensor(env, FloatBuffer.wrap(latentsFlat), new long[]{1, frames, LDIM});
-             OrtSession.Result r = mimiDecoder.run(Map.of("latent", lt))) {
+             OrtSession.Result r = mimiDecoder.run(java.util.Collections.singletonMap("latent", lt))) {
             return floatArray((OnnxTensor) r.get(0));
         }
     }
@@ -269,7 +269,7 @@ public final class OnnxPocketCore implements AutoCloseable {
         System.arraycopy(trimmed, 0, input, 0, Math.min(trimmed.length, 96000));
         float[] latent;
         try (OnnxTensor at = OnnxTensor.createTensor(env, FloatBuffer.wrap(input), new long[]{1, 1, 96000});
-             OrtSession.Result r = mimiEncoder.run(Map.of("audio_pcm", at))) {
+             OrtSession.Result r = mimiEncoder.run(java.util.Collections.singletonMap("audio_pcm", at))) {
             latent = floatArray((OnnxTensor) r.get(0)); // [1,50,32]
         }
         int frames = latent.length / LDIM;
