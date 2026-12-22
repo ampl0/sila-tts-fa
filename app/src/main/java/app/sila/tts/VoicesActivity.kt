@@ -93,13 +93,16 @@ class VoicesActivity : Activity() {
         })
         addCard.addView(btnRow)
         run {
-            // Prompt WAVs already placed in files/voices-custom (adb push, file manager
+            // Prompt audio already placed in files/voices-custom (adb push, file manager
             // export, or a previous recording): one tap clones without a file picker.
-            val localWavs = app.models.customVoicesDir.listFiles { f -> f.isFile && f.name.endsWith(".wav", true) }
-                ?.sortedBy { it.name } ?: emptyList()
-            if (localWavs.isNotEmpty()) {
-                addCard.addView(Ui.body(this, "فایل‌های WAV موجود در پوشه صداهای سفارشی:", 12, Ui.MUTED))
-                for (f in localWavs.take(6)) {
+            // WAV is read directly; MP3/M4A/OGG/FLAC go through MediaCodec (same path
+            // as the system file picker).
+            val localPrompts = app.models.customVoicesDir.listFiles { f ->
+                f.isFile && (f.extension.lowercase() in setOf("wav", "mp3", "m4a", "aac", "ogg", "opus", "flac"))
+            }?.sortedBy { it.name } ?: emptyList()
+            if (localPrompts.isNotEmpty()) {
+                addCard.addView(Ui.body(this, "فایل‌های صوتی موجود در پوشه صداهای سفارشی:", 12, Ui.MUTED))
+                for (f in localPrompts.take(6)) {
                     addCard.addView(Ui.button(this, "🎧 ساخت صدا از ${f.name}") {
                         if (!consent.isChecked) { Ui.toast(this, "ابتدا تیک اجازه را بزنید"); return@button }
                         val raw = nameInput.text.toString().trim()
@@ -108,15 +111,19 @@ class VoicesActivity : Activity() {
                         statusLbl.text = "در حال خواندن ${f.name}…"
                         bg.execute {
                             try {
-                                val w = WavIo.read(f)
-                                val samples = if (w.sampleRate == 24000) w.samples else WavIo.resample(w.samples, w.sampleRate, 24000)
+                                val samples = if (f.extension.lowercase() == "wav") {
+                                    val w = WavIo.read(f)
+                                    if (w.sampleRate == 24000) w.samples else WavIo.resample(w.samples, w.sampleRate, 24000)
+                                } else {
+                                    AudioDecode.decodeWithMediaCodec(f)
+                                }
                                 val wavFile = File(app.models.customVoicesDir, "$name.wav")
-                                if (wavFile.canonicalPath != f.canonicalPath) WavIo.write(wavFile, samples, 24000)
+                                WavIo.write(wavFile, samples, 24000)
                                 runOnUiThread { statusLbl.text = "فایل خوانده شد (${Ui.faNum(samples.size / 24000.0, 1)} ثانیه) — در حال ساخت صدا…" }
                                 cloneFromSamples(name, samples, wavFile)
                             } catch (e: Throwable) {
                                 val cause = unwrap(e)
-                                SilaLog.e(TAG, "local wav read failed: ${f.name}", cause)
+                                SilaLog.e(TAG, "local audio read failed: ${f.name}", cause)
                                 runOnUiThread { statusLbl.text = "خطا در خواندن فایل: ${cause.javaClass.simpleName}: ${cause.message}" }
                             }
                         }
@@ -202,16 +209,25 @@ class VoicesActivity : Activity() {
                 cloneWithOnnx(name, samples)
                 SilaLog.i(TAG, "clone done: $name")
                 runOnUiThread {
-                    statusLbl.text = "✓ صدای «$name» ساخته شد"
+                    statusLbl.text = "✓ صدای «$name» ساخته شد (آماده استفاده — «فعال کردن» را بزنید)"
                     saveMeta(name, promptWav)
-                    EngineManager.invalidate()
+                    // NOTE: do NOT invalidate EngineManager here. The cached ONNX engine
+                    // already dropped voiceCache[name] in cloneVoice; invalidating forced
+                    // a full 1-2 s model reload on the next sentence for no reason.
                     refreshList()
                 }
             } catch (e: Throwable) {
                 val cause = unwrap(e)
                 SilaLog.e(TAG, "clone failed for $name (variant=$variant precision=$precision)", cause)
+                val msg = when {
+                    cause.message?.contains("no audible speech", true) == true ->
+                        "صدای گفتار در فایل پیدا نشد — فایل خیلی آرام یا کوتاه است (۲ تا ۱۰ ثانیه صحبت واضح لازم است)"
+                    cause.message?.contains("too short", true) == true ->
+                        "فایل صوتی خیلی کوتاه است (حداقل ۱ ثانیه)"
+                    else -> "${cause.javaClass.simpleName}: ${cause.message}"
+                }
                 runOnUiThread {
-                    statusLbl.text = "ساخت صدا ناموفق: ${cause.javaClass.simpleName}: ${cause.message} — جزئیات در تنظیمات > اشکال‌زدایی"
+                    statusLbl.text = "ساخت صدا ناموفق: $msg — جزئیات در تنظیمات > اشکال‌زدایی"
                 }
             }
         }

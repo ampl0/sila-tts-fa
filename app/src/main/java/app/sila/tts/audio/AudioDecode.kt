@@ -84,8 +84,13 @@ object AudioDecode {
         require(track >= 0 && format != null) { "no audio track" }
         extractor.selectTrack(track)
         val mime = format!!.getString(MediaFormat.KEY_MIME)!!
-        val srcRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else RATE
-        val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
+        // Ask for 16-bit PCM explicitly. Some decoders otherwise hand back
+        // float PCM (high-res FLAC/WAV), which used to be misread as int16 and
+        // turned the prompt into noise -> garbage / wrong-gender clone.
+        try { format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT) } catch (_: Exception) { }
+        var outRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else RATE
+        var outChannels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
+        var pcmEncoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) format.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
         val codec = MediaCodec.createDecoderByType(mime)
         codec.configure(format, null, null, 0)
         codec.start()
@@ -110,26 +115,41 @@ object AudioDecode {
                 }
             }
             val outIdx = codec.dequeueOutputBuffer(info, 10_000)
+            if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                // The decoder's real output format can differ from the container
+                // (rate, channel count, PCM encoding) - always trust this one.
+                val of = codec.outputFormat
+                if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) outRate = of.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) outChannels = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                if (of.containsKey(MediaFormat.KEY_PCM_ENCODING)) pcmEncoding = of.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                continue
+            }
             if (outIdx >= 0) {
                 val buf: ByteBuffer = codec.getOutputBuffer(outIdx)!!
                 val data = ByteArray(info.size)
                 buf.position(info.offset); buf.get(data)
-                // PCM16 planar/interleaved decode
-                val frames = data.size / 2
-                val mono = FloatArray(frames)
-                var fi = 0
-                for (f in 0 until frames / channels) {
-                    var sum = 0f
-                    for (ch in 0 until channels) {
-                        val idx = (f * channels + ch) * 2
-                        if (idx + 1 < data.size) {
-                            val v = (data[idx].toInt() and 0xff) or ((data[idx + 1].toInt()) shl 8)
-                            sum += (v.toShort()) / 32768f
-                        }
+                val ch = if (outChannels > 0) outChannels else 1
+                val mono = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                    val frames = data.size / 4
+                    val bb = ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    FloatArray(frames / ch) { f ->
+                        var sum = 0f
+                        for (c in 0 until ch) sum += bb.getFloat((f * ch + c) * 4)
+                        sum / ch
                     }
-                    mono[fi++] = sum / channels
+                } else {
+                    val frames = data.size / 2
+                    FloatArray(frames / ch) { f ->
+                        var sum = 0f
+                        for (c in 0 until ch) {
+                            val idx = (f * ch + c) * 2
+                            val v = (data[idx].toInt() and 0xff) or (data[idx + 1].toInt() shl 8)
+                            sum += v.toShort() / 32768f
+                        }
+                        sum / ch
+                    }
                 }
-                out += mono.copyOf(fi)
+                out += mono
                 codec.releaseOutputBuffer(outIdx, false)
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
             }
@@ -141,6 +161,6 @@ object AudioDecode {
         val all = FloatArray(total)
         var off = 0
         for (c in out) { System.arraycopy(c, 0, all, off, c.size); off += c.size }
-        return if (srcRate == RATE) all else WavIo.resample(all, srcRate, RATE)
+        return if (outRate == RATE) all else WavIo.resample(all, outRate, RATE)
     }
 }

@@ -415,18 +415,31 @@ public final class OnnxPocketCore implements AutoCloseable {
     }
 
     /**
+     * Turn a raw 24 kHz mono prompt into the exact 4 s window the ONNX
+     * mimi_encoder expects. The trimming / end-on-pause / normalisation rules
+     * live in {@link app.sila.tts.audio.VoicePrompt} (pure Java, host-tested);
+     * they fix the real-device "cloned voice is a different/girl voice" bug:
+     * the exported encoder is hard-wired to 96000 samples (4 s) and always
+     * emits 50 frames, so prompts longer than 4 s used to be cropped
+     * mid-word with no trailing pause, corrupting the speaker embedding.
+     */
+    public static float[] preparePromptWindow(float[] wav, int sr) {
+        return app.sila.tts.audio.VoicePrompt.prepareWindow(wav, sr);
+    }
+
+    /**
      * Encode a 24 kHz mono prompt into a precomputed voice embedding.
-     * The exported encoder always emits 50 frames (first 4 s window); the prompt
-     * is end-on-pause trimmed, then sliced/padded to 96000 samples.
+     * The exported encoder always emits 50 frames (4 s); see [preparePromptWindow]
+     * for the trimming / normalisation / end-pause rules.
      * @return [50*COND] floats (no BOS row), ready to save as .emb.bin LE float32.
      */
     public float[] encodePromptToEmb(float[] wav24k) throws OrtException {
         if (mimiEncoder == null) throw new IllegalStateException("mimi_encoder.onnx missing in pack");
-        float[] trimmed = endOnPause(wav24k, 24000);
-        float[] input = new float[96000];
-        System.arraycopy(trimmed, 0, input, 0, Math.min(trimmed.length, 96000));
+        float[] input = preparePromptWindow(wav24k, 24000);
+        log("clone prompt: raw=" + String.format(java.util.Locale.US, "%.2fs", wav24k.length / 24000.0)
+                + " -> 4.00s window (speech trimmed, peak-normalised, 80ms end pause)");
         float[] latent;
-        try (OnnxTensor at = OnnxTensor.createTensor(env, FloatBuffer.wrap(input), new long[]{1, 1, 96000});
+        try (OnnxTensor at = OnnxTensor.createTensor(env, FloatBuffer.wrap(input), new long[]{1, 1, app.sila.tts.audio.VoicePrompt.WINDOW_SAMPLES});
              OrtSession.Result r = mimiEncoder.run(java.util.Collections.singletonMap("audio_pcm", at))) {
             latent = floatArray((OnnxTensor) r.get(0)); // [1,50,32]
         }
@@ -441,27 +454,6 @@ public final class OnnxPocketCore implements AutoCloseable {
             }
         }
         return emb;
-    }
-
-    /** Cut trailing silence beyond -35 dBFS (20 ms frames), fade last 20 ms, append 80 ms zeros. */
-    static float[] endOnPause(float[] a, int sr) {
-        int win = sr / 50;
-        int lastLoud = -1;
-        for (int i = 0; i + win <= a.length; i += win) {
-            double s = 0;
-            for (int j = i; j < i + win; j++) s += (double) a[j] * a[j];
-            double rmsDb = 10 * Math.log10(Math.max(1e-12, s / win));
-            if (rmsDb > -35.0) lastLoud = i;
-        }
-        int end = lastLoud < 0 ? a.length : Math.min(a.length, lastLoud + win);
-        float[] out = new float[end + (int) (0.08 * sr)];
-        System.arraycopy(a, 0, out, 0, end);
-        int fade = Math.min(sr / 50, end);
-        for (int i = 0; i < fade; i++) {
-            float g = 1f - (float) i / Math.max(1, fade);
-            out[end - fade + i] *= g;
-        }
-        return out;
     }
 
     public static float[] readEmbBin(File f) throws IOException {

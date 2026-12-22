@@ -1,5 +1,6 @@
 import app.sila.tts.audio.AudioDsp;
 import app.sila.tts.audio.WavIo;
+import app.sila.tts.audio.VoicePrompt;
 import app.sila.tts.persian.Lexicon;
 import app.sila.tts.persian.PersianText;
 import app.sila.tts.persian.RuleG2p;
@@ -169,6 +170,39 @@ public class TestMain {
             check("streaming wav roundtrip", sw.samples.length == 5 && sw.sampleRate == 24000
                     && Math.abs(sw.samples[4] - 0.5f) < 0.01, "len=" + sw.samples.length);
             sf.delete();
+        }
+
+        // 8) Voice-clone prompt window (fixed 4 s mimi_encoder): the Dec-2025
+        // "cloned voice is a different/girl voice" bug was cropping prompts >4 s
+        // mid-word and dropping the trailing pause. These tests lock the rules.
+        {
+            int sr = 24000, frame = 480;
+            // 12 s "speech": amplitude-modulated tone, 1 s leading silence, 0.7 s trailing silence.
+            float[] longP = new float[sr * 12];
+            for (int i = sr; i < sr * 11; i++) longP[i] = (float) (0.18 * Math.sin(i * 0.055)) * (0.6f + 0.4f * (float) Math.sin(i * 0.002));
+            float[] w = VoicePrompt.prepareWindow(longP, sr);
+            check("clone window is exactly 4 s", w.length == 96000, "len=" + w.length);
+            int lastNz = VoicePrompt.lastNonZero(w);
+            check("clone window keeps 3.92 s speech", lastNz > 96000 - 1920 - frame * 2 && lastNz <= 96000 - 1920,
+                    "lastNonZero=" + lastNz);
+            check("clone window ends on 80 ms pause", VoicePrompt.trailingZeros(w) >= 1900,
+                    "zeros=" + VoicePrompt.trailingZeros(w));
+            float pk = VoicePrompt.peak(w);
+            check("clone window peak-normalised", pk > 0.85f && pk <= 0.91f, "peak=" + pk);
+            float[] quiet = VoicePrompt.withGain(longP, 0.15f); // ~-31 dBFS phone recording
+            float[] qw = VoicePrompt.prepareWindow(quiet, sr);
+            check("quiet prompt amplified", VoicePrompt.peak(qw) > 0.85f, "peak=" + VoicePrompt.peak(qw));
+            float[] shortP = new float[sr]; // 1 s speech
+            for (int i = 0; i < shortP.length; i++) shortP[i] = (float) (0.1 * Math.sin(i * 0.05));
+            float[] sw2 = VoicePrompt.prepareWindow(shortP, sr);
+            check("short prompt padded with silence", sw2.length == 96000 && VoicePrompt.trailingZeros(sw2) >= 96000 - 24000 - 100,
+                    "zeros=" + VoicePrompt.trailingZeros(sw2));
+            boolean threw = false;
+            try { VoicePrompt.prepareWindow(new float[sr], sr); } catch (IllegalArgumentException e) { threw = true; }
+            check("silent prompt rejected", threw, "");
+            boolean threw2 = false;
+            try { VoicePrompt.prepareWindow(new float[0], sr); } catch (IllegalArgumentException e) { threw2 = true; }
+            check("empty prompt rejected", threw2, "");
         }
 
         System.out.println("RESULT passed=" + passed + " failed=" + failed);
